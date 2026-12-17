@@ -174,7 +174,9 @@ export function createGuide(api) {
           const l = api.toLocal(t.c);
           if (A.used.some(u => Math.hypot(u[0] - l[0], u[2] - l[2]) < SPAN)) continue;
           const r = relAR(P, api.toWorld(l));
-          if (!best || (t.ctl && !best.t.ctl) || (t.ctl === best.t.ctl && r.d < best.r.d)) best = { t, r };
+          // الأولوية: نقاط التحكم، ثم النقاط التي طوبق عليها سابقاً، ثم الأقرب
+          const rk = x => (x.ctl ? 2 : 0) + (x.prev ? 1 : 0);
+          if (!best || rk(t) > rk(best.t) || (rk(t) === rk(best.t) && r.d < best.r.d)) best = { t, r };
         }
         return best;
       };

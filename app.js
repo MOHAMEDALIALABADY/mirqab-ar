@@ -568,8 +568,11 @@ function designPoints() {
       else if (g.type === 'LineString') { const cs = g.coordinates; if (cs.length <= 12) cs.forEach((c, k) => add(`${lab || L.name} · رأس ${k + 1}`, c)); else { add(`${lab || L.name} · البداية`, cs[0]); add(`${lab || L.name} · النهاية`, cs[cs.length - 1]); } }
     });
   }
-  // نقاط التحكم المرصودة أولاً
-  return out.sort((a, b) => b.ctl - a.ctl);
+  // نقاط التحكم المرصودة أولاً، ثم نقاط المطابقة السابقة
+  let prev = [];
+  try { prev = JSON.parse(localStorage.getItem('mirqab.lastCal') || '[]'); } catch { /* لا تخزين */ }
+  for (const p of out) p.prev = prev.some(q => q.c && Math.abs(q.c[0] - p.c[0]) < 1e-8 && Math.abs(q.c[1] - p.c[1]) < 1e-8);
+  return out.sort((a, b) => (b.ctl - a.ctl) || (b.prev - a.prev));
 }
 function alignCandidates() {
   return designPoints().map(p => { const [e, n] = S.enu.fwd(p.c[0], p.c[1]); return { ...p, d: Math.hypot(e - S.user.e, n - S.user.n) }; }).sort((a, b) => (b.ctl - a.ctl) || (a.d - b.d)).slice(0, 120);
@@ -652,7 +655,9 @@ function captureAlign(r) {
   // أزل أي زوج سابق للنقطة نفسها، ثم أضف الجديد
   const name = S.alPick.name;
   for (let i = S.align.length - 1; i >= 0; i--) if (S.align[i].name === name) S.align.splice(i, 1);
-  S.align.push({ name, a: [D[0], D[2]], b: [H[0], H[2]], w: 1, ctl: !!S.alPick.ctl });
+  S.align.push({ name, a: [D[0], D[2]], b: [H[0], H[2]], w: 1, ctl: !!S.alPick.ctl, c: S.alPick.c });
+  // تُحفظ النقاط المستخدمة ليوجّهك المرشد إليها نفسها بعد إعادة تشغيل ARCore
+  try { localStorage.setItem('mirqab.lastCal', JSON.stringify(S.align.map(p => ({ name: p.name, c: p.c })))); } catch { /* لا تخزين */ }
   if (S.align.length > 10) S.align.shift();
   S.alignFit = null;
   if (S.mode === 'xr') {
@@ -1112,7 +1117,42 @@ function startSensors() {
       if (S.gpsOrigin) { const [e, n] = S.enu.fwd(S.gps.lon, S.gps.lat); S.gpsEN = { e, n, acc: S.gps.acc }; }
     }, err => { if (err.code === 1) toast('لم يُسمح بتحديد الموقع. سيبقى التصميم ثابتاً أمامك دون ربط بالإحداثيات.', 5000); }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
   }
-  if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(() => {});
+  keepAwake();
+}
+
+// ---------- إبقاء الشاشة مضاءة ----------
+// انطفاء الشاشة أو الخروج من المتصفح يُنهي جلسة ARCore، فنطلب قفل التشغيل ونعيد طلبه كلما سقط
+const WL = { lock: null, warned: false };
+async function keepAwake() {
+  if (S.mode === 'sim' || document.visibilityState !== 'visible' || (WL.lock && !WL.lock.released)) return;
+  if (!('wakeLock' in navigator)) {
+    if (!WL.warned) { WL.warned = true; toast('هذا المتصفح لا يمنع انطفاء الشاشة. اجعل مهلة إطفاء الشاشة أطول من إعدادات الهاتف.', 7000); }
+    return;
+  }
+  try {
+    WL.lock = await navigator.wakeLock.request('screen');
+    WL.lock.addEventListener('release', () => { WL.lock = null; setTimeout(keepAwake, 1000); });
+  } catch {
+    if (!WL.warned && S.mode === 'xr') { WL.warned = true; toast('تعذّر منع انطفاء الشاشة. اجعل مهلة إطفاء الشاشة أطول من إعدادات الهاتف.', 7000); }
+  }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
+setInterval(keepAwake, 15000);
+
+// ---------- استئناف ARCore إذا توقفت الجلسة دون أن يطلب المستخدم ----------
+function showResume(on) {
+  let el = $('xr-resume');
+  if (!on) { if (el) el.hidden = true; return; }
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'xr-resume'; el.className = 'card';
+    el.style.cssText = 'bottom:calc(96px + env(safe-area-inset-bottom));z-index:60';
+    el.innerHTML = '<b>توقفت جلسة ARCore</b><p class="hint" style="margin:0">يحدث هذا غالباً إذا انطفأت الشاشة أو انتقلت إلى تطبيق آخر أو وصلت مكالمة. قياساتك المحفوظة باقية. بعد المتابعة طابق النقاط نفسها مرة أخرى ليعود التصميم إلى دقته.</p><div class="row"><button class="btn pri grow" id="xr-resume-go">متابعة ARCore</button><button class="btn" id="xr-resume-no">لاحقاً</button></div>';
+    $('ui').appendChild(el);
+    $('xr-resume-go').onclick = () => { showResume(false); goMode('xr'); };
+    $('xr-resume-no').onclick = () => showResume(false);
+  }
+  el.hidden = false;
 }
 
 let stream = null;
@@ -1174,7 +1214,7 @@ async function startXR() {
     await renderer.xr.setSession(session);
     xr.session = session;
     xr.hit = await session.requestHitTestSource({ space: await session.requestReferenceSpace('viewer') });
-    xr.hitY = null; xr.anchor = null; xr.sess++; guide.reset();
+    xr.hitY = null; xr.anchor = null; xr.sess++; xr.userEnded = false; guide.reset(); showResume(false);
     xrDropAnchor();
     xrSettle();
     S.geo = { phi: 0, tx: 0, ty: 0, tz: 0, ready: false };
@@ -1184,12 +1224,14 @@ async function startXR() {
       renderer.xr.enabled = false;
       world.position.set(0, 0, 0); world.rotation.y = 0;
       setMode('sim');
-      toast('انتهت جلسة ARCore');
+      if (xr.userEnded) toast('انتهت جلسة ARCore');
+      else showResume(true);
     });
     startSensors();
     S.gpsOrigin = false; S.gpsEN = null;
     setFollow(true);
     setMode('xr');
+    keepAwake();
     toast('قف ثابتاً ووجّه الهاتف نحو الأرض بضع ثوانٍ حتى يُثبَّت التصميم', 6000);
     return true;
   } catch (e) {
@@ -1200,7 +1242,7 @@ async function startXR() {
 
 async function goMode(m) {
   if (m === S.mode) return;
-  if (xr.session && m !== 'xr') { try { await xr.session.end(); } catch { /* انتهت */ } }
+  if (xr.session && m !== 'xr') { xr.userEnded = true; try { await xr.session.end(); } catch { /* انتهت */ } }
   if (m === 'sim') { stopCamera(); setMode('sim'); }
   else if (m === 'sensor') await startSensor();
   else if (m === 'xr') await startXR();
@@ -1617,7 +1659,7 @@ const guide = createGuide({
     const F = S.alignFit, u = userLocal();
     const r = { n: A.length, used: A.map(a => [a.a[0], 0, a.a[1]]), names: A.map(a => a.name), info, can3: designPoints().length > A.length, lost: xr.lostCount > xr.lostAtAlign && A.length > 0 };
     if (F && F.n >= 3) Object.assign(r, { rms: F.rms, max: F.max, maxName: F.maxName, span: F.span, ctl: F.ctl, errHere: u ? posErr([u.x, 0, u.z]) : null, distHere: u ? Math.hypot(u.x - F.c[0], u.z - F.c[1]) : null, note: calName(F) });
-    else if (!A.length && !S.follow) r.note = `موضع تقريبي من GPS${xr.lockAcc ? ' ± ' + xr.lockAcc.toFixed(0) + ' م' : ''}`;
+    else if (!A.length && !S.follow) r.note = `ثُبّت التصميم بدقة GPS تقريباً${xr.lockAcc ? ' (± ' + xr.lockAcc.toFixed(0) + ' م)' : ''}.` + (designPoints().some(p => p.prev) ? ' السهم يوجّهك إلى النقاط التي طابقتها سابقاً.' : '');
     return r;
   },
   alignHow: 'عند الوصول ضع المؤشر على النقطة في الأرض تماماً ثم اضغط +.',
