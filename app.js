@@ -558,12 +558,20 @@ $('adj-ground').onclick = () => { if (xr.hitY != null) { S.geo.ty = xr.hitY; if 
 function designPoints() {
   const out = [], seen = new Set();
   const add = (name, c, ctl = false) => { const k = c[0].toFixed(7) + ',' + c[1].toFixed(7); if (seen.has(k)) return; seen.add(k); out.push({ name, c, ctl }); };
+  // النقاط المسمّاة أولاً (نقاط التحكم والمناهل...) حتى لا تحجبها رؤوس مضلع لها الإحداثيات نفسها
+  for (const L of S.layers) {
+    if (!L.visible) continue;
+    L.features.forEach((f, i) => {
+      const g = f.geometry;
+      if (g && g.type === 'Point') add(labelOf(f.properties) || `${L.name} · نقطة ${i + 1}`, g.coordinates, !!(f.properties && (f.properties.control === true || +f.properties.control === 1)));
+    });
+  }
   for (const L of S.layers) {
     if (!L.visible) continue;
     L.features.forEach((f, i) => {
       const g = f.geometry; if (!g) return;
       const lab = labelOf(f.properties);
-      if (g.type === 'Point') add(lab || `${L.name} · نقطة ${i + 1}`, g.coordinates, !!(f.properties && f.properties.control));
+      if (g.type === 'Point') return;
       else if (g.type === 'Polygon') { const r = g.coordinates[0]; for (let k = 0; k < r.length - 1; k++) add(`${lab || L.name} · ركن ${k + 1}`, r[k]); }
       else if (g.type === 'LineString') { const cs = g.coordinates; if (cs.length <= 12) cs.forEach((c, k) => add(`${lab || L.name} · رأس ${k + 1}`, c)); else { add(`${lab || L.name} · البداية`, cs[0]); add(`${lab || L.name} · النهاية`, cs[cs.length - 1]); } }
     });
