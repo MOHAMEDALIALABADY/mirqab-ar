@@ -1183,11 +1183,34 @@ async function resumeXR() {
     }
   } finally { resuming = false; }
   if (!err) { showResume(false); $('start').hidden = true; openSheet(null); return; }
+  resumeProblem('لم يبدأ ARCore' + (err && err.message ? ': ' + err.message : '.') + ' اضغط «إعادة تحميل» ثم «متابعة ARCore».');
+}
+function resumeProblem(text) {
   showResume(true);
-  msg.textContent = 'لم يبدأ ARCore' + (err && err.message ? ': ' + err.message : '.') + ' اضغط «إعادة تحميل» ثم «متابعة ARCore».';
-  msg.hidden = false;
+  $('xr-resume-msg').textContent = text; $('xr-resume-msg').hidden = false;
   $('xr-resume-re').hidden = false;
 }
+// مراقب: إذا عدت إلى التطبيق وبقي ARCore أو الرسم متوقفاً، تُغلق الجلسة العالقة وتظهر بطاقة المتابعة
+let visibleAt = performance.now();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') visibleAt = performance.now(); });
+let glLostAt = 0;
+canvas.addEventListener('webglcontextlost', () => { glLostAt = performance.now(); });
+canvas.addEventListener('webglcontextrestored', () => { glLostAt = 0; });
+setInterval(() => {
+  if (document.visibilityState !== 'visible') return;
+  const now = performance.now();
+  if (glLostAt && now - glLostAt > 3000 && now - visibleAt > 3000) {
+    glLostAt = 0;
+    resumeProblem('توقف عرض الرسم بعد الخروج من التطبيق. اضغط «إعادة تحميل» ليعود.');
+    return;
+  }
+  if (xr.session && S.mode === 'xr' && !xr.stuck && now - visibleAt > 4000 && now - (xr.lastFrame || 0) > 4000) {
+    xr.stuck = true;
+    const s0 = xr.session;
+    try { s0.end().catch(() => {}); } catch { /* انتهت */ }
+    setTimeout(() => { if (xr.session === s0) resumeProblem('توقفت جلسة ARCore ولم تُغلق. اضغط «إعادة تحميل» ثم «متابعة ARCore».'); }, 2000);
+  }
+}, 1000);
 
 let stream = null;
 function stopCamera() {
@@ -1251,7 +1274,7 @@ async function startXR(opt = {}) {
     await renderer.xr.setSession(session);
     xr.session = session;
     xr.hit = await session.requestHitTestSource({ space: await session.requestReferenceSpace('viewer') });
-    xr.hitY = null; xr.anchor = null; xr.sess++; xr.userEnded = false; guide.reset(); showResume(false);
+    xr.hitY = null; xr.anchor = null; xr.sess++; xr.userEnded = false; xr.lastFrame = performance.now(); xr.stuck = false; guide.reset(); showResume(false);
     xrDropAnchor();
     xrSettle();
     S.geo = { phi: 0, tx: 0, ty: 0, tz: 0, ready: false };
@@ -1519,6 +1542,7 @@ function updateSensor(dt) {
 
 function updateXR(frame) {
   if (!frame) return;
+  xr.lastFrame = performance.now();
   const ref = renderer.xr.getReferenceSpace(), pose = frame.getViewerPose(ref);
   xr.tracked = !!pose && !pose.emulatedPosition;
   if (!xr.tracked) xr.lostCount++;
@@ -1704,20 +1728,26 @@ const guide = createGuide({
   doAlign: t => { if (!t) { openSheet('sh-adjust'); return; } S.alPick = t; startTool('align'); },
 });
 
-let last = performance.now();
+let last = performance.now(), lastErrToast = 0;
+function frameError(err) {
+  console.error(err);
+  if (performance.now() - lastErrToast > 15000) { lastErrToast = performance.now(); toast('تعذّر رسم إطار: ' + (err && err.message ? err.message : err), 5000); }
+}
 renderer.setAnimationLoop((t, frame) => {
-  const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000);
-  last = now;
-  if (S.mode === 'sim') updateSim(dt);
-  else if (S.mode === 'sensor') updateSensor(dt);
-  else updateXR(frame);
-  world.updateMatrixWorld(true);
-  camera.updateMatrixWorld(true);
-  updateReticle();
-  updateMeasureLive();
-  updateHUD(now);
-  renderer.render(scene, camera);
-  if (!$('mapview').hidden && MV.dirty) drawMap();
+  try {
+    const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    if (S.mode === 'sim') updateSim(dt);
+    else if (S.mode === 'sensor') updateSensor(dt);
+    else updateXR(frame);
+    world.updateMatrixWorld(true);
+    camera.updateMatrixWorld(true);
+    updateReticle();
+    updateMeasureLive();
+    updateHUD(now);
+    renderer.render(scene, camera);
+    if (!$('mapview').hidden && MV.dirty) drawMap();
+  } catch (err) { frameError(err); }
 });
 
 // ---------- التشغيل ----------
