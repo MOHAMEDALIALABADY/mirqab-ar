@@ -1114,16 +1114,18 @@ function startSensors() {
     watchId = navigator.geolocation.watchPosition(p => {
       S.gps = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy || 99, t: Date.now(), fresh: true };
       if (S.mode === 'sim') return;
-      if (!S.gpsOrigin && S.gps.acc <= 60) {
+      // لا يُعرض التصميم إلا بعد تحديد موقعك بدقة كافية، فيظهر على إحداثياته الحقيقية لا حول مكان وقوفك
+      if (!S.gpsOrigin && S.gps.acc <= FIX_ACC) {
         S.gpsOrigin = true;
         const onlyDemo = S.layers.every(l => l.demo);
         teleport(S.gps.lat, S.gps.lon);
         xr.anchor = null; xr.samples.length = 0; S.geo.ready = false;
         if (onlyDemo) { placeDemo(); toast('وُضع الطريق التجريبي أمامك. استورد تصميمك من قائمة البيانات.', 5000); }
+        else if (S.mode === 'sensor') toast(`حُدّد موقعك (± ${Math.round(S.gps.acc)} م)، والتصميم الآن في مكانه الحقيقي على الأرض.`, 5000);
         renderLayers();
       }
       if (S.gpsOrigin) { const [e, n] = S.enu.fwd(S.gps.lon, S.gps.lat); S.gpsEN = { e, n, acc: S.gps.acc }; }
-    }, err => { if (err.code === 1) toast('لم يُسمح بتحديد الموقع. سيبقى التصميم ثابتاً أمامك دون ربط بالإحداثيات.', 5000); }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
+    }, err => { if (err.code === 1) toast('لم يُسمح بتحديد الموقع، فلن يظهر التصميم. اسمح بإذن الموقع ليظهر في مكانه الحقيقي على الأرض.', 7000); }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
   }
   keepAwake();
 }
@@ -1248,10 +1250,14 @@ async function startSensor() {
   S.gpsOrigin = false; S.gpsEN = null;
   S.adj = { e: 0, n: 0, up: 0, yaw: 0 };
   setMode('sensor');
+  toast('بانتظار تحديد موقعك بـ GPS. يظهر التصميم في مكانه الحقيقي بعد ذلك.', 5000);
   video.addEventListener('loadedmetadata', resize, { once: true });
   setTimeout(() => { if (S.mode === 'sensor' && !ori.has) toast('لا توجد حساسات اتجاه في هذا الجهاز. اسحب لتدوير المشهد.', 5000); }, 3000);
   return true;
 }
+
+// أسوأ دقة GPS (م) يُقبل عندها عرض التصميم في مكانه الحقيقي
+const FIX_ACC = 20;
 
 // وضع ARCore عبر WebXR
 const xr = { session: null, hit: null, pos: new THREE.Vector3(), q: new THREE.Quaternion(), yaw: 0, hitY: null, hitP: null, samples: [], phiC: 0, phiN: 0, anchor: null, t0: 0,
@@ -1528,6 +1534,7 @@ function updateSim(dt) {
 }
 
 function updateSensor(dt) {
+  world.visible = S.gpsOrigin; // قبل تحديد الموقع لا نرسم التصميم حتى لا يظهر حولك في غير مكانه
   const g = S.gpsEN;
   if (g && S.follow && g.acc <= 30 && !S.tool) { // لا نحرّك الكاميرا أثناء القياس
     const d = Math.hypot(g.e - S.user.e, g.n - S.user.n);
@@ -1549,7 +1556,7 @@ function updateSensor(dt) {
 }
 
 function updateXR(frame) {
-  if (!frame) return;
+  if (!frame) { world.visible = false; return; }
   xr.lastFrame = performance.now();
   const ref = renderer.xr.getReferenceSpace(), pose = frame.getViewerPose(ref);
   xr.tracked = !!pose && !pose.emulatedPosition;
@@ -1573,7 +1580,15 @@ function updateXR(frame) {
       }
     }
   }
-  if (!xr.anchor) { xr.anchor = { a: [S.user.e, -S.user.n], b: [xr.pos.x, xr.pos.z] }; S.geo.ty = 0; }
+  // قبل تحديد موقعك بـ GPS لا يُرسم التصميم ولا يُثبَّت: كان يُفترض أنك واقف في وسط التصميم فيظهر حولك أينما كنت
+  if (S.follow && (!S.gpsOrigin || !S.gpsEN)) {
+    world.visible = false;
+    xr.anchor = null; xr.samples.length = 0; S.geo.ready = false; xr.t0 = performance.now();
+    return;
+  }
+  // وأنت بعيد عن التصميم قبل تثبيته يظهر المرشد بالمسافة والاتجاه بدل رسمه
+  world.visible = !S.follow || !xr.hold;
+  if (!xr.anchor) { xr.anchor = { a: [S.gpsEN.e, -S.gpsEN.n], b: [xr.pos.x, xr.pos.z] }; S.geo.ty = 0; }
   if (S.follow && !S.tool) { // أثناء القياس لا يتحرك التصميم
     if (ori.has && level) { // اتجاه الشمال من البوصلة
       deviceQuat(qDev);
@@ -1582,7 +1597,7 @@ function updateXR(frame) {
       xr.phiC = xr.phiN ? xr.phiC + wrapPi(want - xr.phiC) * 0.03 : want;
       xr.phiN++;
     }
-    if (S.gps && S.gps.fresh && S.gpsOrigin && S.gps.acc <= 20) {
+    if (S.gps && S.gps.fresh && S.gpsOrigin && S.gps.acc <= FIX_ACC) {
       S.gps.fresh = false;
       const [e, n] = S.enu.fwd(S.gps.lon, S.gps.lat);
       xr.samples.push({ a: [e, -n], b: [xr.pos.x, xr.pos.z], w: 1 / (S.gps.acc * S.gps.acc) });
@@ -1606,10 +1621,10 @@ function updateXR(frame) {
     S.geo.tz += (tz - S.geo.tz) * k;
     if (xr.hitY != null) S.geo.ty += (xr.hitY - S.geo.ty) * 0.05;
     S.geo.ready = true;
-    // التثبيت بعد الاستقرار: 4 قراءات GPS جيدة خلال 5 ثوانٍ على الأقل، أو 12 ثانية في كل الأحوال
+    // التثبيت بعد الاستقرار: 4 قراءات GPS جيدة خلال 5 ثوانٍ مع رصد الأرض، أو قراءتان على الأقل بعد 12 ثانية (لا تثبيت دون GPS)
     if (xr.hold) xr.t0 = performance.now(); // المرشد يؤجّل التثبيت ما دام المستخدم بعيداً عن التصميم
     const el = (performance.now() - xr.t0) / 1000;
-    if ((xr.samples.length >= 4 && el >= 5 && xr.hitY != null) || el >= 12) {
+    if ((xr.samples.length >= 4 && el >= 5 && xr.hitY != null) || (el >= 12 && xr.samples.length >= 2)) {
       if (xr.hitY != null) S.geo.ty = xr.hitY;
       { let W = 0; for (const q of xr.samples) W += q.w; xr.lockAcc = W ? Math.sqrt(xr.samples.length / W) : 0; }
       setFollow(false);
@@ -1713,8 +1728,10 @@ const guide = createGuide({
   pose: () => ({ pos: xr.pos, fwd: gFwd.set(0, 0, -1).applyQuaternion(xr.q), tracked: xr.tracked !== false }),
   ground: () => xr.hitY != null,
   locked: () => !S.follow,
-  // شروط التثبيت التلقائي في updateXR: 4 قراءات GPS (± 20 م أو أفضل) و5 ثوانٍ مع رصد الأرض، أو 12 ثانية في كل الأحوال
-  lockProgress: () => { const el = (performance.now() - xr.t0) / 1000; return { accMax: 20, frac: Math.max(Math.min(xr.samples.length / 4, el / 5, xr.hitY != null ? 1 : 0), el / 12) }; },
+  // شروط التثبيت التلقائي في updateXR: 4 قراءات GPS (± 20 م أو أفضل) و5 ثوانٍ مع رصد الأرض، أو قراءتان بعد 12 ثانية
+  lockProgress: () => { const el = (performance.now() - xr.t0) / 1000; return { accMax: FIX_ACC, frac: Math.max(Math.min(xr.samples.length / 4, el / 5, xr.hitY != null ? 1 : 0), Math.min(el / 12, xr.samples.length / 2)) }; },
+  fix: () => S.gpsOrigin && !!S.gpsEN,
+  fixAcc: FIX_ACC,
   hold: v => { xr.hold = !!v; },
   toLocal,
   toWorld: l => world.localToWorld(gW.set(l[0], l[1], l[2])),
@@ -1745,7 +1762,7 @@ renderer.setAnimationLoop((t, frame) => {
   try {
     const now = performance.now(), dt = Math.min(0.1, (now - last) / 1000);
     last = now;
-    if (S.mode === 'sim') updateSim(dt);
+    if (S.mode === 'sim') { world.visible = true; updateSim(dt); }
     else if (S.mode === 'sensor') updateSensor(dt);
     else updateXR(frame);
     world.updateMatrixWorld(true);
