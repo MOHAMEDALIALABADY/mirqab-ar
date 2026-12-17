@@ -257,6 +257,14 @@ input[type="range"] { accent-color: var(--accent); width: 100%; min-height: 28px
       <label class="field">ارتفاع الهاتف عن الأرض: <span id="eye-v" class="num">1.50 م</span><input type="range" id="eye" min="0.8" max="2.2" step="0.05" value="1.5"></label>
       <label class="field">زاوية عدسة الكاميرا: <span id="fov-v" class="num">68°</span><input type="range" id="fov" min="45" max="95" step="1" value="68"></label>
     </div>
+    <h3>محاذاة على نقطة معلومة (أدق طريقة)</h3>
+    <p class="hint">قف قرب معلم تعرفه في التصميم وعلى الأرض (ركن المنطقة، غطاء منهل). اختره من القائمة، ثم ضع المؤشر عليه في الواقع. نقطتان متباعدتان تصحّحان الاتجاه أيضاً.</p>
+    <label class="field">النقطة في التصميم <select id="al-pick"></select></label>
+    <div class="row">
+      <button class="btn pri grow" id="al-go" data-i="target">ضع المؤشر على هذه النقطة</button>
+      <button class="btn sm" id="al-clear" data-i="trash">مسح</button>
+    </div>
+    <p class="hint num" id="al-read" style="direction:rtl"></p>
     <div class="row">
       <button class="btn sm" id="adj-ground" hidden>مستوى الأرض من المؤشر</button>
       <button class="btn sm" id="adj-reset">إعادة الضبط</button>
