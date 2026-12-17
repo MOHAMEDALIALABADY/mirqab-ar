@@ -1137,6 +1137,11 @@ async function keepAwake() {
   }
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
+setTimeout(() => {
+  let again = false;
+  try { again = sessionStorage.getItem('mirqab.resumeXR') === '1'; sessionStorage.removeItem('mirqab.resumeXR'); } catch { /* لا تخزين */ }
+  if (again && navigator.xr) { $('start').hidden = true; showResume(true); }
+}, 300);
 setInterval(keepAwake, 15000);
 
 // ---------- استئناف ARCore إذا توقفت الجلسة دون أن يطلب المستخدم ----------
@@ -1147,12 +1152,41 @@ function showResume(on) {
     el = document.createElement('div');
     el.id = 'xr-resume'; el.className = 'card';
     el.style.cssText = 'bottom:calc(96px + env(safe-area-inset-bottom));z-index:60';
-    el.innerHTML = '<b>توقفت جلسة ARCore</b><p class="hint" style="margin:0">يحدث هذا غالباً إذا انطفأت الشاشة أو انتقلت إلى تطبيق آخر أو وصلت مكالمة. قياساتك المحفوظة باقية. بعد المتابعة طابق النقاط نفسها مرة أخرى ليعود التصميم إلى دقته.</p><div class="row"><button class="btn pri grow" id="xr-resume-go">متابعة ARCore</button><button class="btn" id="xr-resume-no">لاحقاً</button></div>';
+    el.style.pointerEvents = 'auto';
+    el.innerHTML = '<b>توقفت جلسة ARCore</b><p class="hint" style="margin:0">يحدث هذا غالباً إذا انطفأت الشاشة أو انتقلت إلى تطبيق آخر أو وصلت مكالمة. قياساتك المحفوظة باقية. بعد المتابعة طابق النقاط نفسها مرة أخرى ليعود التصميم إلى دقته.</p><p class="hint" id="xr-resume-msg" style="margin:0;color:#ffb21e" hidden></p><div class="row"><button class="btn pri grow" id="xr-resume-go">متابعة ARCore</button><button class="btn" id="xr-resume-re" hidden>إعادة تحميل</button><button class="btn" id="xr-resume-no">لاحقاً</button></div>';
     $('ui').appendChild(el);
-    $('xr-resume-go').onclick = () => { showResume(false); goMode('xr'); };
+    $('xr-resume-go').onclick = resumeXR;
+    $('xr-resume-re').onclick = () => { try { sessionStorage.setItem('mirqab.resumeXR', '1'); } catch { /* لا تخزين */ } location.reload(); };
     $('xr-resume-no').onclick = () => showResume(false);
   }
+  $('ui').appendChild(el); // آخر عنصر ليبقى فوق غيره
+  const go = $('xr-resume-go');
+  go.disabled = false; go.textContent = 'متابعة ARCore';
   el.hidden = false;
+}
+// يُطلب ARCore مباشرة من لمسة الزر، ويُعاد المحاولة مرتين إذا كان الهاتف ما زال يغلق الجلسة السابقة
+let resuming = false;
+async function resumeXR() {
+  if (resuming) return;
+  resuming = true;
+  const go = $('xr-resume-go'), msg = $('xr-resume-msg');
+  go.disabled = true; go.textContent = 'جارٍ تشغيل ARCore…'; msg.hidden = true;
+  let err = null;
+  try {
+    if (xr.session) { xr.userEnded = true; try { await xr.session.end(); } catch { /* انتهت */ } }
+    for (let i = 0; i < 3; i++) {
+      if (i) await new Promise(r => setTimeout(r, 900));
+      if (document.fullscreenElement && document.exitFullscreen) { try { await document.exitFullscreen(); } catch { /* لا شيء */ } }
+      const r = await startXR({ req: requestXR(), quiet: true });
+      if (r === true) { err = null; break; }
+      err = r;
+    }
+  } finally { resuming = false; }
+  if (!err) { showResume(false); $('start').hidden = true; openSheet(null); return; }
+  showResume(true);
+  msg.textContent = 'لم يبدأ ARCore' + (err && err.message ? ': ' + err.message : '.') + ' اضغط «إعادة تحميل» ثم «متابعة ARCore».';
+  msg.hidden = false;
+  $('xr-resume-re').hidden = false;
 }
 
 let stream = null;
@@ -1204,11 +1238,14 @@ function xrRebind() { if (xr.anc) xr.ancDirty = true; else xr.ancWant = true; }
 function xrSettle() { xr.samples.length = 0; xr.phiN = 0; xr.t0 = performance.now(); S.align.length = 0; S.alignFit = null; }
 function xrFwd(out) { out.set(0, 0, -1).applyQuaternion(xr.q); out.y = 0; return out.normalize(); }
 
-async function startXR() {
-  if (!navigator.xr) return toast('هذا المتصفح لا يدعم وضع ARCore. استخدم Chrome على أندرويد.');
+function requestXR() {
+  return navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test', 'local-floor'], optionalFeatures: ['dom-overlay', 'anchors'], domOverlay: { root: $('ui') } });
+}
+async function startXR(opt = {}) {
+  if (!navigator.xr) { const m = 'هذا المتصفح لا يدعم وضع ARCore. استخدم Chrome على أندرويد.'; if (opt.quiet) return new Error(m); toast(m); return false; }
   try {
     stopCamera();
-    const session = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test', 'local-floor'], optionalFeatures: ['dom-overlay', 'anchors'], domOverlay: { root: $('ui') } });
+    const session = await (opt.req || requestXR());
     renderer.xr.enabled = true;
     renderer.xr.setReferenceSpaceType('local-floor');
     await renderer.xr.setSession(session);
@@ -1235,6 +1272,7 @@ async function startXR() {
     toast('قف ثابتاً ووجّه الهاتف نحو الأرض بضع ثوانٍ حتى يُثبَّت التصميم', 6000);
     return true;
   } catch (e) {
+    if (opt.quiet) return e || new Error('غير مدعوم');
     toast('تعذّر تشغيل وضع ARCore: ' + (e && e.message ? e.message : 'غير مدعوم'), 6000);
     return false;
   }
