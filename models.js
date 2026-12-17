@@ -11,7 +11,7 @@ const RX = {
   lp: /(^|[^a-z])(lp|light ?pole|street ?light|lighting|lamp)([^a-z]|$)|إنارة|انارة|عمود إنارة|أعمدة الإنارة/i,
   mast: /(^|[^a-z])(hm|high ?mast|mast)([^a-z]|$)|صاري|صواري|سارية|ساريات|برج إنارة|أبراج إنارة/i,
   sta: /(^|[^a-z])(station|chainage|sta|km ?post)([^a-z]|$)|محطة|محطات|كيلو|علامة مسافة/i,
-  pipe: /(^|[^a-z])(pipe|storm|sewer|drain|culvert)([^a-z]|$)|أنبوب|انبوب|خط تصريف|خطوط تصريف|صرف|مواسير|ماسورة/i,
+  pipe: /pipe|(^|[^a-z])(storm|sewer|drain|culvert)([^a-z]|$)|أنبوب|انبوب|خط تصريف|خطوط تصريف|صرف|مواسير|ماسورة/i,
 };
 
 function textOf(props, layerName) {
