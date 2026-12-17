@@ -436,6 +436,7 @@ function toast(msg, ms = 3200) {
 
 const SHEETS = { 'tb-layers': 'sh-layers', 'tb-adjust': 'sh-adjust', 'tb-tools': 'sh-tools', 'btn-menu': 'sh-menu' };
 function openSheet(id) {
+  if (id) $('start').hidden = true; // نافذة البدء لا تغطي القوائم
   for (const [b, s] of Object.entries(SHEETS)) {
     const on = s === id && $(s).hidden;
     $(s).hidden = !on;
@@ -1020,6 +1021,7 @@ function addImported(list, notes = []) {
 }
 
 $('imp-btn').onclick = () => $('imp-file').click();
+$('st-file').onclick = () => { $('start').hidden = true; $('imp-file').click(); };
 $('imp-file').onchange = async e => {
   const files = [...e.target.files];
   e.target.value = '';

@@ -286,16 +286,16 @@ input[type="range"] { accent-color: var(--accent); width: 100%; min-height: 28px
   <!-- القائمة: البيانات والإعدادات -->
   <section class="sheet" id="sh-menu" hidden>
     <h2>البيانات والوضع <button class="x" data-close data-i="close" aria-label="إغلاق"></button></h2>
+    <h3>استيراد ملفات التصميم</h3>
+    <div class="row">
+      <button class="btn pri grow" id="imp-btn" data-i="upload">اختيار ملفات</button>
+      <input type="file" id="imp-file" multiple hidden accept=".geojson,.json,.kml,.kmz,.zip,.shp,.dbf,.prj,.cpg,.dxf,.xml">
+    </div>
     <h3>وضع التشغيل</h3>
     <div class="row">
       <button class="btn sm grow" id="md-cam" data-i="camera">الكاميرا</button>
       <button class="btn sm grow" id="md-xr" data-i="cube" hidden>ARCore الدقيق</button>
       <button class="btn sm grow" id="md-sim" data-i="walk">محاكاة</button>
-    </div>
-    <h3>استيراد ملفات التصميم</h3>
-    <div class="row">
-      <button class="btn grow" id="imp-btn" data-i="upload">اختيار ملفات</button>
-      <input type="file" id="imp-file" multiple hidden accept=".geojson,.json,.kml,.kmz,.zip,.shp,.dbf,.prj,.cpg,.dxf,.xml">
     </div>
     <p class="hint">GeoJSON، KML/KMZ، Shapefile (مضغوط zip أو shp+dbf+prj)، DXF، LandXML. يُفترض أن وحدات DXF بالمتر.</p>
     <label class="field">النظام الإحداثي للملفات المسقطة (DXF، LandXML، وما لا يحمل تعريفاً)
@@ -352,6 +352,7 @@ input[type="range"] { accent-color: var(--accent); width: 100%; min-height: 28px
     <button class="btn pri" id="st-cam" data-i="camera">تشغيل الكاميرا والواقع المعزز</button>
     <button class="btn" id="st-xr" data-i="cube" hidden>وضع ARCore الدقيق (أندرويد)</button>
     <button class="btn" id="st-sim" data-i="walk">تجربة المحاكاة</button>
+    <button class="btn" id="st-file" data-i="upload">فتح ملف تصميم</button>
   </div>
 
   <div id="toast" role="status" aria-live="polite"></div>
