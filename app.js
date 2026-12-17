@@ -2,6 +2,7 @@ import * as THREE from './vendor/three.module.min.js';
 import { D2R, R2D, makeENU, haversine, wrapPi, pathLength, polyArea3, dist3, fitRigid2D, rotY, fmtLen, fmtArea, coverFov, demoRoad } from './geo.js';
 import { CRS_PRESETS, parseFiles, fetchArcGIS, eachCoord } from './parsers.js';
 import { classifyPoint, classifyLine, makeModel, makePipe, hitBox, labelHeight, addLights } from './models.js';
+import { createGuide } from './guide.js';
 
 const $ = id => document.getElementById(id);
 const PALETTE = ['#3d6ff2', '#e5484d', '#2fb574', '#ffc53d', '#22c3dd', '#c4a7ff', '#ff8b3e', '#f4f4f0'];
@@ -423,7 +424,7 @@ function saveLayers() {
   clearTimeout(saveT);
   saveT = setTimeout(() => DB.set('layers', S.layers.filter(l => !l.demo).map(l => ({ name: l.name, color: l.color, opacity: l.opacity, visible: l.visible, features: l.features, src: l.src }))), 150);
 }
-function saveMeasures() { try { localStorage.setItem('mirqab.measures', JSON.stringify(S.measures.map(m => ({ type: m.type, pts: m.pts, length: m.length, area: m.area, t: m.t })))); } catch { /* لا تخزين */ } }
+function saveMeasures() { try { localStorage.setItem('mirqab.measures', JSON.stringify(S.measures.map(m => ({ type: m.type, pts: m.pts, length: m.length, area: m.area, t: m.t, q: m.q })))); } catch { /* لا تخزين */ } }
 function savePrefs() { try { localStorage.setItem('mirqab.prefs', JSON.stringify({ models: S.models, under: S.under, eyeH: S.eyeH, fovLong: S.fovLong, decl: S.decl, crs: $('crs').value, custom: $('crs-custom').value, url: $('ags-url').value })); } catch { /* لا تخزين */ } }
 
 // ---------- واجهة: أدوات عامة ----------
@@ -553,37 +554,46 @@ $('adj-reset').onclick = () => { S.adj = { e: 0, n: 0, up: 0, yaw: 0 }; S.align.
 $('adj-ground').onclick = () => { if (xr.hitY != null) { S.geo.ty = xr.hitY; if (S.mode === 'xr') setFollow(false); toast('ثُبّت مستوى الأرض عند المؤشر'); } else toast('وجّه الهاتف نحو الأرض حتى يظهر المؤشر'); };
 
 // ---------- المحاذاة على نقاط معلومة ----------
-function alignCandidates() {
+// نقاط التصميم المعروفة (نقاط، أركان، رؤوس) في الطبقات الظاهرة
+function designPoints() {
   const out = [], seen = new Set();
-  const add = (name, c) => { const k = c[0].toFixed(7) + ',' + c[1].toFixed(7); if (seen.has(k)) return; seen.add(k); const [e, n] = S.enu.fwd(c[0], c[1]); out.push({ name, c, d: Math.hypot(e - S.user.e, n - S.user.n) }); };
+  const add = (name, c, ctl = false) => { const k = c[0].toFixed(7) + ',' + c[1].toFixed(7); if (seen.has(k)) return; seen.add(k); out.push({ name, c, ctl }); };
   for (const L of S.layers) {
     if (!L.visible) continue;
     L.features.forEach((f, i) => {
       const g = f.geometry; if (!g) return;
       const lab = labelOf(f.properties);
-      if (g.type === 'Point') add(lab || `${L.name} · نقطة ${i + 1}`, g.coordinates);
+      if (g.type === 'Point') add(lab || `${L.name} · نقطة ${i + 1}`, g.coordinates, !!(f.properties && f.properties.control));
       else if (g.type === 'Polygon') { const r = g.coordinates[0]; for (let k = 0; k < r.length - 1; k++) add(`${lab || L.name} · ركن ${k + 1}`, r[k]); }
       else if (g.type === 'LineString') { const cs = g.coordinates; if (cs.length <= 12) cs.forEach((c, k) => add(`${lab || L.name} · رأس ${k + 1}`, c)); else { add(`${lab || L.name} · البداية`, cs[0]); add(`${lab || L.name} · النهاية`, cs[cs.length - 1]); } }
     });
   }
-  return out.sort((a, b) => a.d - b.d).slice(0, 120);
+  // نقاط التحكم المرصودة أولاً
+  return out.sort((a, b) => b.ctl - a.ctl);
+}
+function alignCandidates() {
+  return designPoints().map(p => { const [e, n] = S.enu.fwd(p.c[0], p.c[1]); return { ...p, d: Math.hypot(e - S.user.e, n - S.user.n) }; }).sort((a, b) => (b.ctl - a.ctl) || (a.d - b.d)).slice(0, 120);
 }
 
 function renderAlign() {
   const sel = $('al-pick'), prev = sel.value;
   const C = alignCandidates();
   S.alCands = C;
-  sel.innerHTML = C.length ? C.map((c, i) => `<option value="${i}">${esc(c.name)} — على بعد ${c.d < 1000 ? c.d.toFixed(0) + ' م' : (c.d / 1000).toFixed(1) + ' كم'}</option>`).join('') : '<option value="">لا توجد نقاط في الطبقات الظاهرة</option>';
+  sel.innerHTML = C.length ? C.map((c, i) => `<option value="${i}">${c.ctl ? '◆ ' : ''}${esc(c.name)} — على بعد ${c.d < 1000 ? c.d.toFixed(0) + ' م' : (c.d / 1000).toFixed(1) + ' كم'}</option>`).join('') : '<option value="">لا توجد نقاط في الطبقات الظاهرة</option>';
   if (prev && +prev < C.length) sel.value = prev;
   $('al-go').disabled = !C.length;
-  const A = S.align;
+  const A = S.align, F = S.alignFit;
   let t = '';
-  if (A.length) {
+  if (F && F.n >= 3) {
+    t = `مطابقة على ${F.n} نقاط (${calName(F)}). الخطأ المتبقي لكل نقطة: ` + F.per.map(p => `${p.name} ${cm(p.res)}`).join('، ') + `. الجذر التربيعي للمتوسط ${cm(F.rms)}، الأكبر ${cm(F.max)}.`;
+    if (F.max > 0.10) t += ' خطأ أكبر من 10 سم: أعد رصد تلك النقطة أو تحقّق من إحداثياتها.';
+  } else if (A.length) {
     t = 'نقاط المحاذاة: ' + A.map(a => a.name).join('، ') + '.';
     if (A.length >= 2) {
       const a0 = A[A.length - 2], a1 = A[A.length - 1];
       const dd = Math.hypot(a1.a[0] - a0.a[0], a1.a[1] - a0.a[1]), dr = Math.hypot(a1.b[0] - a0.b[0], a1.b[1] - a0.b[1]);
       t += ` المسافة بين النقطتين: في التصميم ${dd.toFixed(2)} م، وفي الواقع ${dr.toFixed(2)} م (الفرق ${Math.abs(dd - dr) < 1 ? (Math.abs(dd - dr) * 100).toFixed(0) + ' سم' : Math.abs(dd - dr).toFixed(2) + ' م'}).`;
+      t += ' أضف نقطة ثالثة للتحقق من الدقة.';
     } else if (S.mode === 'xr') t += ' أضف نقطة ثانية بعيدة عن الأولى لتصحيح الاتجاه.';
   }
   $('al-read').textContent = t;
@@ -614,17 +624,40 @@ $('al-go').onclick = () => {
   S.alPick = c;
   startTool('align');
 };
-$('al-clear').onclick = () => { S.align.length = 0; renderAlign(); toast('مُسحت نقاط المحاذاة'); };
+// نقاط تحكم مرصودة يدخلها المستخدم (اختياري): تُضاف طبقةً وتُقدَّم في قائمة المحاذاة
+$('ctl-add').onclick = async () => {
+  const lines = $('ctl-txt').value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  const feats = [], bad = [];
+  lines.forEach((ln, i) => {
+    const f = ln.split(/[,;\t]+|\s{2,}/).map(x => x.trim()).filter(x => x !== '');
+    let name, nums;
+    if (f.length >= 3 && !isFinite(+f[0])) { name = f[0]; nums = f.slice(1).map(Number); } else { name = `CP${i + 1}`; nums = f.map(Number); }
+    if (nums.length < 2 || !nums.slice(0, 3).every(isFinite)) { bad.push(i + 1); return; }
+    const c = nums.length >= 3 ? [nums[0], nums[1], nums[2]] : [nums[0], nums[1]];
+    feats.push({ type: 'Feature', properties: { name, control: true, ...(c.length > 2 ? { z: c[2] } : {}) }, geometry: { type: 'Point', coordinates: c } });
+  });
+  if (!feats.length) return toast('لم أجد نقاطاً صالحة. اكتب كل نقطة في سطر: الاسم, شرقي, شمالي', 5000);
+  try {
+    const file = new File([JSON.stringify({ type: 'FeatureCollection', features: feats })], 'control.geojson', { type: 'application/geo+json' });
+    const r = await parseFiles([file], { crs: $('crs').value, customDef: $('crs-custom').value.trim(), userLon: S.user.lon });
+    for (const L of S.layers.filter(l => l.name === 'نقاط التحكم')) removeLayer(L);
+    addImported([{ name: 'نقاط التحكم', color: '#ffb21e', opacity: 1, features: r.layers[0].features }], [...r.notes, bad.length ? `تُركت أسطر غير مفهومة: ${bad.join('، ')}.` : '']);
+    renderAlign();
+  } catch (err) { toast('تعذّرت قراءة نقاط التحكم: ' + (err && err.message ? err.message : err), 7000); }
+};
+$('al-clear').onclick = () => { S.align.length = 0; S.alignFit = null; renderAlign(); toast('مُسحت نقاط المحاذاة'); };
 
 function captureAlign(r) {
   const D = toLocal(S.alPick.c), H = r.scene;
   // أزل أي زوج سابق للنقطة نفسها، ثم أضف الجديد
   const name = S.alPick.name;
   for (let i = S.align.length - 1; i >= 0; i--) if (S.align[i].name === name) S.align.splice(i, 1);
-  S.align.push({ name, a: [D[0], D[2]], b: [H[0], H[2]], w: 1 });
+  S.align.push({ name, a: [D[0], D[2]], b: [H[0], H[2]], w: 1, ctl: !!S.alPick.ctl });
+  if (S.align.length > 10) S.align.shift();
+  S.alignFit = null;
   if (S.mode === 'xr') {
     let phi = S.geo.phi, tx, tz;
-    if (S.align.length >= 2) { const f = fitRigid2D(S.align.slice(-4)); phi = f.phi; tx = f.tx; tz = f.tz; }
+    if (S.align.length >= 2) { const f = fitRigid2D(S.align); phi = f.phi; tx = f.tx; tz = f.tz; S.alignFit = alignStats(S.align, phi, tx, tz); xr.lostAtAlign = xr.lostCount; }
     else { const [rx, rz] = rotY(phi, D[0], D[2]); tx = H[0] - rx; tz = H[2] - rz; }
     S.geo.phi = phi; S.geo.tx = tx; S.geo.tz = tz; S.geo.ty = H[1] - D[1];
     world.position.set(S.geo.tx, S.geo.ty, S.geo.tz);
@@ -637,8 +670,51 @@ function captureAlign(r) {
   }
   setFollow(false);
   if (navigator.vibrate) try { navigator.vibrate([20, 40, 20]); } catch { /* غير مدعوم */ }
-  toast(S.align.length >= 2 && S.mode === 'xr' ? `حُوذي التصميم على ${S.align.length} نقاط (موضع واتجاه)` : `حُوذي التصميم على «${name}»`, 4500);
+  const F = S.alignFit;
+  toast(F && F.n >= 3 ? `حُوذي التصميم على ${F.n} نقاط · الخطأ المتبقي ${cm(F.rms)} (الأكبر ${cm(F.max)})` : S.align.length >= 2 && S.mode === 'xr' ? `حُوذي التصميم على ${S.align.length} نقاط. أضف نقطة ثالثة للتحقق من الدقة` : `حُوذي التصميم على «${name}»`, 5500);
   stopTool();
+  renderAlign();
+}
+
+// ---------- الدقة: أخطاء المطابقة وتقدير الدقة في أي مكان ----------
+const cm = v => (v < 1 ? (v * 100).toFixed(1) + ' سم' : v.toFixed(2) + ' م');
+function calName(F) { return F && F.ctl ? 'نقاط تحكم مرصودة' : 'معالم من التصميم'; }
+function alignStats(A, phi, tx, tz) {
+  const per = A.map(p => { const [rx, rz] = rotY(phi, p.a[0], p.a[1]); return { name: p.name, res: Math.hypot(rx + tx - p.b[0], rz + tz - p.b[1]) }; });
+  const n = A.length, cx = A.reduce((s, p) => s + p.a[0], 0) / n, cz = A.reduce((s, p) => s + p.a[1], 0) / n;
+  let span = 0;
+  for (const p of A) span = Math.max(span, Math.hypot(p.a[0] - cx, p.a[1] - cz));
+  const rms = Math.sqrt(per.reduce((s, p) => s + p.res * p.res, 0) / n);
+  let max = 0, maxName = '';
+  for (const p of per) if (p.res > max) { max = p.res; maxName = p.name; }
+  // مع نقطتين فقط ينطبق الحل عليهما تماماً، فلا يُعرف الخطأ الحقيقي
+  return { n, per, rms, max, maxName, span, c: [cx, cz], ctl: A.every(p => p.ctl) };
+}
+// تقدير خطأ الموضع عند نقطة في إحداثيات التصميم: خطأ المطابقة + أثر خطأ الاتجاه مع البعد عن مركز النقاط
+function posErr(l) {
+  const F = S.alignFit;
+  if (!F || F.n < 3) return null;
+  const D = Math.hypot(l[0] - F.c[0], l[2] - F.c[1]);
+  return F.rms + D * F.rms * Math.SQRT2 / Math.max(F.span, 1);
+}
+function userLocal() { return S.mode === 'xr' ? world.worldToLocal(gW.copy(xr.pos)) : null; }
+// جودة القياس الحالي لتُحفظ معه
+function measureQuality(P) {
+  if (S.mode !== 'xr') return { src: S.mode, note: S.mode === 'sim' ? 'محاكاة' : 'مستشعرات الهاتف: تقريبي، لا يصلح للتدقيق' };
+  const F = S.alignFit, q = { src: 'xr', lost: xr.lostCount > (S.measLost0 ?? xr.lostCount) };
+  if (F && F.n >= 3) { q.cal = F.ctl ? 'ctl' : 'design'; q.n = F.n; q.rms = +F.rms.toFixed(3); q.pos = +Math.max(...P.map(posErr)).toFixed(3); }
+  else if (S.align.length >= 2) { q.cal = 'two'; q.n = S.align.length; }
+  else q.cal = 'gps', q.gpsAcc = xr.lockAcc ? +xr.lockAcc.toFixed(1) : null;
+  return q;
+}
+function qualityText(q) {
+  if (!q) return '';
+  if (q.src !== 'xr') return q.note || '';
+  let t = q.cal === 'ctl' || q.cal === 'design' ? `موضع ± ${cm(q.pos)} تقديراً (${q.n} نقاط ${q.cal === 'ctl' ? 'تحكم' : 'من التصميم'}، خطأ ${cm(q.rms)})`
+    : q.cal === 'two' ? 'مطابق بنقطتين: الدقة غير متحقق منها'
+      : `موضع تقريبي من GPS${q.gpsAcc ? ' ± ' + q.gpsAcc + ' م' : ''}`;
+  if (q.lost) t += ' · انقطع التتبّع أثناء القياس، أعده';
+  return t;
 }
 
 // ---------- القياس ----------
@@ -785,6 +861,7 @@ function addPoint() {
   const p = [...r.local];
   p.lon = r.lon; p.lat = r.lat;
   if (S.mode === 'xr' && r.scene) { p.xr = [...r.scene]; p.sess = xr.sess; }
+  if (!S.cur.length) S.measLost0 = xr.lostCount;
   S.cur.push(p);
   rebuildMeasures();
   if (navigator.vibrate) try { navigator.vibrate(15); } catch { /* غير مدعوم */ }
@@ -796,7 +873,7 @@ function finishMeasure() {
   const P = S.cur.map(p => [p[0], p[1], p[2]]), M = measurePts(false);
   const m = {
     type: S.tool, local: P, pts: S.cur.map(p => [+p.lon.toFixed(8), +p.lat.toFixed(8), +p[1].toFixed(3)]),
-    length: pathLength(M, S.tool === 'area'), area: S.tool === 'area' ? polyArea3(M) : 0, t: Date.now(),
+    length: pathLength(M, S.tool === 'area'), area: S.tool === 'area' ? polyArea3(M) : 0, t: Date.now(), q: measureQuality(P),
   };
   S.measures.push(m);
   saveMeasures();
@@ -810,7 +887,7 @@ function measuresGeoJSON() {
     type: 'FeatureCollection',
     features: S.measures.map((m, i) => ({
       type: 'Feature',
-      properties: { id: i + 1, type: m.type, length_m: +m.length.toFixed(3), area_m2: +m.area.toFixed(3), time: new Date(m.t).toISOString() },
+      properties: { id: i + 1, type: m.type, length_m: +m.length.toFixed(3), area_m2: +m.area.toFixed(3), time: new Date(m.t).toISOString(), ...(m.q ? { accuracy: qualityText(m.q), calibration: m.q.cal || m.q.src, calib_points: m.q.n ?? null, calib_rms_m: m.q.rms ?? null, pos_err_est_m: m.q.pos ?? null, tracking_lost: !!m.q.lost } : {}) },
       geometry: m.type === 'area' ? { type: 'Polygon', coordinates: [[...m.pts, m.pts[0]]] } : { type: 'LineString', coordinates: m.pts },
     })),
   };
@@ -838,7 +915,7 @@ function renderMeasureList() {
     const row = document.createElement('div');
     row.className = 'mrow';
     const main = m.type === 'area' ? fmtArea(m.area) : fmtLen(m.length);
-    const sub = m.type === 'area' ? `المحيط ${fmtLen(m.length)} · ${m.pts.length} نقاط` : `${m.pts.length} نقاط`;
+    const sub = (m.type === 'area' ? `المحيط ${fmtLen(m.length)} · ${m.pts.length} نقاط` : `${m.pts.length} نقاط`) + (m.q ? ' · ' + qualityText(m.q) : '');
     row.innerHTML = `${svg(m.type === 'area' ? 'area' : 'ruler')}<div class="v"><span class="num">${esc(main)}</span><small><span class="num">${esc(sub)}</span></small></div><button class="ib" aria-label="حذف القياس">${svg('trash')}</button>`;
     row.querySelector('button').onclick = () => { S.measures.splice(i, 1); saveMeasures(); rebuildMeasures(); renderMeasureList(); };
     box.appendChild(row);
@@ -1074,7 +1151,7 @@ async function startSensor() {
 // وضع ARCore عبر WebXR
 const xr = { session: null, hit: null, pos: new THREE.Vector3(), q: new THREE.Quaternion(), yaw: 0, hitY: null, hitP: null, samples: [], phiC: 0, phiN: 0, anchor: null, t0: 0,
   sess: 0, // رقم الجلسة: نقاط القياس من جلسات مختلفة لا تُخلط
-  anc: null, ancRel: null, ancDirty: false, ancWant: false, ancBusy: false }; // مرساة ARCore تُبقي التصميم المثبّت ملتصقاً بالأرض
+  anc: null, ancRel: null, ancDirty: false, ancWant: false, ancBusy: false, tracked: true, hold: false, lostCount: 0, lostAtAlign: 0, lockAcc: 0 }; // مرساة ARCore تُبقي التصميم المثبّت ملتصقاً بالأرض
 const mA = new THREE.Matrix4(), mW = new THREE.Matrix4(), vS = new THREE.Vector3(), qW = new THREE.Quaternion(), tmpV3 = new THREE.Vector3();
 function xrDropAnchor() {
   try { if (xr.anc) xr.anc.delete(); } catch { /* حُذفت */ }
@@ -1084,7 +1161,7 @@ function xrDropAnchor() {
 function xrRebind() { if (xr.anc) xr.ancDirty = true; else xr.ancWant = true; }
 // مرحلة الاستقرار: يُحدَّد موضع التصميم من GPS والبوصلة ثوانيَ معدودة ثم يُثبَّت، ويتولى ARCore تتبّع الحركة وحده.
 // (كان التصميم يلاحق GPS باستمرار فيتحرك مع المستخدم وتنكمش القياسات.)
-function xrSettle() { xr.samples.length = 0; xr.phiN = 0; xr.t0 = performance.now(); S.align.length = 0; }
+function xrSettle() { xr.samples.length = 0; xr.phiN = 0; xr.t0 = performance.now(); S.align.length = 0; S.alignFit = null; }
 function xrFwd(out) { out.set(0, 0, -1).applyQuaternion(xr.q); out.y = 0; return out.normalize(); }
 
 async function startXR() {
@@ -1097,7 +1174,7 @@ async function startXR() {
     await renderer.xr.setSession(session);
     xr.session = session;
     xr.hit = await session.requestHitTestSource({ space: await session.requestReferenceSpace('viewer') });
-    xr.hitY = null; xr.anchor = null; xr.sess++;
+    xr.hitY = null; xr.anchor = null; xr.sess++; guide.reset();
     xrDropAnchor();
     xrSettle();
     S.geo = { phi: 0, tx: 0, ty: 0, tz: 0, ready: false };
@@ -1363,6 +1440,8 @@ function updateSensor(dt) {
 function updateXR(frame) {
   if (!frame) return;
   const ref = renderer.xr.getReferenceSpace(), pose = frame.getViewerPose(ref);
+  xr.tracked = !!pose && !pose.emulatedPosition;
+  if (!xr.tracked) xr.lostCount++;
   if (!pose) return;
   const p = pose.transform.position, o = pose.transform.orientation;
   xr.pos.set(p.x, p.y, p.z);
@@ -1416,9 +1495,11 @@ function updateXR(frame) {
     if (xr.hitY != null) S.geo.ty += (xr.hitY - S.geo.ty) * 0.05;
     S.geo.ready = true;
     // التثبيت بعد الاستقرار: 4 قراءات GPS جيدة خلال 5 ثوانٍ على الأقل، أو 12 ثانية في كل الأحوال
+    if (xr.hold) xr.t0 = performance.now(); // المرشد يؤجّل التثبيت ما دام المستخدم بعيداً عن التصميم
     const el = (performance.now() - xr.t0) / 1000;
     if ((xr.samples.length >= 4 && el >= 5 && xr.hitY != null) || el >= 12) {
       if (xr.hitY != null) S.geo.ty = xr.hitY;
+      { let W = 0; for (const q of xr.samples) W += q.w; xr.lockAcc = W ? Math.sqrt(xr.samples.length / W) : 0; }
       setFollow(false);
       renderAdjust();
       toast('ثُبّت التصميم على الأرض. لمطابقته بدقة: الضبط ← محاذاة على نقطة معلومة', 6000);
@@ -1507,6 +1588,41 @@ function updateHUD(now) {
   for (const L of S.layers) if (L.group && L.visible) for (const s of L.group.userData.labels || []) s.visible = s.getWorldPosition(tmpV2).distanceTo(cp) < 45;
   if (!$('mapview').hidden) MV.dirty = true;
 }
+
+// ---------- مرشد التثبيت (ARCore) ----------
+const gFwd = new THREE.Vector3(), gW = new THREE.Vector3();
+const guide = createGuide({
+  root: $('ui'),
+  active: () => S.mode === 'xr' && !!xr.session,
+  busy: () => !!S.tool || !$('start').hidden || !$('ident').hidden || !$('mapview').hidden || [...document.querySelectorAll('.sheet')].some(x => !x.hidden),
+  targets: designPoints,
+  gps: () => (S.gps && Date.now() - S.gps.t < 45000 ? S.gps : null),
+  headingDeg: () => S.headingDeg,
+  pose: () => ({ pos: xr.pos, fwd: gFwd.set(0, 0, -1).applyQuaternion(xr.q), tracked: xr.tracked !== false }),
+  ground: () => xr.hitY != null,
+  locked: () => !S.follow,
+  // شروط التثبيت التلقائي في updateXR: 4 قراءات GPS (± 20 م أو أفضل) و5 ثوانٍ مع رصد الأرض، أو 12 ثانية في كل الأحوال
+  lockProgress: () => { const el = (performance.now() - xr.t0) / 1000; return { accMax: 20, frac: Math.max(Math.min(xr.samples.length / 4, el / 5, xr.hitY != null ? 1 : 0), el / 12) }; },
+  hold: v => { xr.hold = !!v; },
+  toLocal,
+  toWorld: l => world.localToWorld(gW.set(l[0], l[1], l[2])),
+  aligned: () => {
+    const A = S.align;
+    let info = '';
+    if (A.length >= 2) {
+      const a0 = A[A.length - 2], a1 = A[A.length - 1];
+      const dd = Math.hypot(a1.a[0] - a0.a[0], a1.a[1] - a0.a[1]), dr = Math.hypot(a1.b[0] - a0.b[0], a1.b[1] - a0.b[1]);
+      info = `المسافة بين نقطتي المطابقة: ${dd.toFixed(2)} م في التصميم و${dr.toFixed(2)} م في الواقع.`;
+    }
+    const F = S.alignFit, u = userLocal();
+    const r = { n: A.length, used: A.map(a => [a.a[0], 0, a.a[1]]), names: A.map(a => a.name), info, can3: designPoints().length > A.length, lost: xr.lostCount > xr.lostAtAlign && A.length > 0 };
+    if (F && F.n >= 3) Object.assign(r, { rms: F.rms, max: F.max, maxName: F.maxName, span: F.span, ctl: F.ctl, errHere: u ? posErr([u.x, 0, u.z]) : null, distHere: u ? Math.hypot(u.x - F.c[0], u.z - F.c[1]) : null, note: calName(F) });
+    else if (!A.length && !S.follow) r.note = `موضع تقريبي من GPS${xr.lockAcc ? ' ± ' + xr.lockAcc.toFixed(0) + ' م' : ''}`;
+    return r;
+  },
+  alignHow: 'عند الوصول ضع المؤشر على النقطة في الأرض تماماً ثم اضغط +.',
+  doAlign: t => { if (!t) { openSheet('sh-adjust'); return; } S.alPick = t; startTool('align'); },
+});
 
 let last = performance.now();
 renderer.setAnimationLoop((t, frame) => {
