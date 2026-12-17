@@ -1,5 +1,5 @@
 import * as THREE from './vendor/three.module.min.js';
-import { D2R, R2D, makeENU, haversine, wrapPi, pathLength, polyArea3, fitRigid2D, rotY, fmtLen, fmtArea, coverFov, demoRoad } from './geo.js';
+import { D2R, R2D, makeENU, haversine, wrapPi, pathLength, polyArea3, dist3, fitRigid2D, rotY, fmtLen, fmtArea, coverFov, demoRoad } from './geo.js';
 import { CRS_PRESETS, parseFiles, fetchArcGIS, eachCoord } from './parsers.js';
 import { classifyPoint, classifyLine, makeModel, makePipe, hitBox, labelHeight, addLights } from './models.js';
 
@@ -48,7 +48,7 @@ const S = {
   layers: [],
   zMode: 'flat', zRef: 0,
   adj: { e: 0, n: 0, up: 0, yaw: 0 },
-  eyeH: 1.5, fovLong: 68, follow: true,
+  eyeH: 1.5, fovLong: 68, follow: true, decl: 3.5,
   models: true, under: true,
   step: 0.5, rotStep: 2,
   gps: null, gpsEN: null, gpsOrigin: false,
@@ -424,7 +424,7 @@ function saveLayers() {
   saveT = setTimeout(() => DB.set('layers', S.layers.filter(l => !l.demo).map(l => ({ name: l.name, color: l.color, opacity: l.opacity, visible: l.visible, features: l.features, src: l.src }))), 150);
 }
 function saveMeasures() { try { localStorage.setItem('mirqab.measures', JSON.stringify(S.measures.map(m => ({ type: m.type, pts: m.pts, length: m.length, area: m.area, t: m.t })))); } catch { /* لا تخزين */ } }
-function savePrefs() { try { localStorage.setItem('mirqab.prefs', JSON.stringify({ models: S.models, under: S.under, eyeH: S.eyeH, fovLong: S.fovLong, crs: $('crs').value, custom: $('crs-custom').value, url: $('ags-url').value })); } catch { /* لا تخزين */ } }
+function savePrefs() { try { localStorage.setItem('mirqab.prefs', JSON.stringify({ models: S.models, under: S.under, eyeH: S.eyeH, fovLong: S.fovLong, decl: S.decl, crs: $('crs').value, custom: $('crs-custom').value, url: $('ags-url').value })); } catch { /* لا تخزين */ } }
 
 // ---------- واجهة: أدوات عامة ----------
 let toastT = 0;
@@ -517,6 +517,7 @@ function rotate(deg) { // موجب = مع عقارب الساعة عند الن�
 function setFollow(v) {
   S.follow = v;
   $('follow').checked = v;
+  if (S.mode === 'xr') { if (v) xrDropAnchor(); else xrRebind(); }
 }
 
 function renderAdjust() {
@@ -534,20 +535,22 @@ function renderAdjust() {
   $('adj-read').textContent = parts.length ? 'الإزاحة الحالية: ' + parts.join(' · ') : xrm ? (S.follow ? 'جارٍ تحديد موضع التصميم من GPS والبوصلة… قف ثابتاً.' : 'التصميم مثبّت على الأرض ويتتبّعه ARCore.') : 'بدون إزاحة';
   renderAlign();
   $('eye-v').textContent = S.eyeH.toFixed(2) + ' م';
+  $('decl-v').textContent = (S.decl >= 0 ? '+' : '') + S.decl.toFixed(1) + '°';
   $('fov-v').textContent = S.fovLong + '°';
 }
 
 document.querySelectorAll('[data-mv]').forEach(b => (b.onclick = () => { const k = b.dataset.mv, s = S.step; shift(k === 'f' ? s : k === 'b' ? -s : 0, k === 'r' ? s : k === 'l' ? -s : 0); }));
 document.querySelectorAll('[data-rot]').forEach(b => (b.onclick = () => rotate(+b.dataset.rot * S.rotStep)));
-document.querySelectorAll('[data-up]').forEach(b => (b.onclick = () => { const d = +b.dataset.up * Math.min(S.step, 0.5); if (S.mode === 'xr') S.geo.ty += d; else S.adj.up += d; renderAdjust(); }));
+document.querySelectorAll('[data-up]').forEach(b => (b.onclick = () => { const d = +b.dataset.up * Math.min(S.step, 0.5); if (S.mode === 'xr') { S.geo.ty += d; setFollow(false); } else S.adj.up += d; renderAdjust(); }));
 const segPick = (id, fn) => $(id).querySelectorAll('button').forEach(b => (b.onclick = () => { $(id).querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); fn(+b.dataset.v); }));
 segPick('seg-step', v => (S.step = v));
 segPick('seg-rot', v => (S.rotStep = v));
-$('follow').onchange = e => { S.follow = e.target.checked; if (S.follow) { S.align.length = 0; if (S.mode === 'xr') { xrSettle(); toast('قف ثابتاً بضع ثوانٍ لإعادة تحديد موضع التصميم'); } } renderAdjust(); };
+$('follow').onchange = e => { setFollow(e.target.checked); if (S.follow) { S.align.length = 0; if (S.mode === 'xr') { xrSettle(); toast('قف ثابتاً بضع ثوانٍ لإعادة تحديد موضع التصميم'); } } renderAdjust(); };
+$('decl').oninput = e => { S.decl = +e.target.value; renderAdjust(); savePrefs(); };
 $('eye').oninput = e => { S.eyeH = +e.target.value; renderAdjust(); savePrefs(); };
 $('fov').oninput = e => { S.fovLong = +e.target.value; renderAdjust(); resize(); savePrefs(); };
 $('adj-reset').onclick = () => { S.adj = { e: 0, n: 0, up: 0, yaw: 0 }; S.align.length = 0; if (S.mode === 'xr') { xrSettle(); setFollow(true); } renderAdjust(); toast('أُعيد ضبط موضع التصميم'); };
-$('adj-ground').onclick = () => { if (xr.hitY != null) { S.geo.ty = xr.hitY; toast('ثُبّت مستوى الأرض عند المؤشر'); } else toast('وجّه الهاتف نحو الأرض حتى يظهر المؤشر'); };
+$('adj-ground').onclick = () => { if (xr.hitY != null) { S.geo.ty = xr.hitY; if (S.mode === 'xr') setFollow(false); toast('ثُبّت مستوى الأرض عند المؤشر'); } else toast('وجّه الهاتف نحو الأرض حتى يظهر المؤشر'); };
 
 // ---------- المحاذاة على نقاط معلومة ----------
 function alignCandidates() {
@@ -692,8 +695,16 @@ const live = (() => {
   return { line, fill };
 })();
 
+// في وضع ARCore تُحسب الأطوال من إحداثيات التتبع نفسها، فلا يتأثر القياس بأي تعديل لموضع التصميم بين النقرات
+function measurePts(withReticle) {
+  const r = withReticle ? S.reticle : null;
+  const useXR = S.mode === 'xr' && S.cur.every(p => p.xr && p.sess === xr.sess) && (!r || !!r.scene);
+  const P = S.cur.map(p => (useXR ? p.xr : [p[0], p[1], p[2]]));
+  if (r) P.push(useXR ? r.scene : r.local);
+  return P;
+}
 function measureStats() {
-  const P = S.reticle ? [...S.cur, S.reticle.local] : [...S.cur];
+  const P = measurePts(true);
   const area = S.tool === 'area';
   return { len: pathLength(P, area && P.length > 2), area: area ? polyArea3(P) : 0, n: P.length };
 }
@@ -712,7 +723,8 @@ function updateMeasureLive() {
   if (r && n) {
     const a = S.cur[n - 1], b = r.local;
     chip.hidden = false;
-    chip.textContent = fmtLen(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]));
+    const MP = measurePts(true);
+    chip.textContent = fmtLen(dist3(MP[MP.length - 2], MP[MP.length - 1]));
     const p = live.line.geometry.attributes.position;
     p.setXYZ(0, a[0], a[1] + 0.03, a[2]);
     p.setXYZ(1, b[0], b[1] + 0.03, b[2]);
@@ -772,6 +784,7 @@ function addPoint() {
   if (S.tool === 'align') return captureAlign(r);
   const p = [...r.local];
   p.lon = r.lon; p.lat = r.lat;
+  if (S.mode === 'xr' && r.scene) { p.xr = [...r.scene]; p.sess = xr.sess; }
   S.cur.push(p);
   rebuildMeasures();
   if (navigator.vibrate) try { navigator.vibrate(15); } catch { /* غير مدعوم */ }
@@ -780,10 +793,10 @@ function addPoint() {
 function finishMeasure() {
   const need = S.tool === 'area' ? 3 : 2;
   if (S.cur.length < need) return toast(S.tool === 'area' ? 'ثبّت ثلاث نقاط على الأقل لحساب المساحة' : 'ثبّت نقطتين على الأقل لحساب المسافة');
-  const P = S.cur.map(p => [p[0], p[1], p[2]]);
+  const P = S.cur.map(p => [p[0], p[1], p[2]]), M = measurePts(false);
   const m = {
     type: S.tool, local: P, pts: S.cur.map(p => [+p.lon.toFixed(8), +p.lat.toFixed(8), +p[1].toFixed(3)]),
-    length: pathLength(P, S.tool === 'area'), area: S.tool === 'area' ? polyArea3(P) : 0, t: Date.now(),
+    length: pathLength(M, S.tool === 'area'), area: S.tool === 'area' ? polyArea3(M) : 0, t: Date.now(),
   };
   S.measures.push(m);
   saveMeasures();
@@ -996,6 +1009,8 @@ function deviceQuat(out) {
     }
   }
   if (ori.iosYaw != null && !ori.abs) out.premultiply(qYaw.setFromAxisAngle(Y_AXIS, ori.iosYaw));
+  // البوصلة تشير إلى الشمال المغناطيسي؛ نصحح بالانحراف المغناطيسي ليطابق التصميم الشمال الجغرافي
+  if (ori.abs || ori.iosYaw != null) out.premultiply(qYaw.setFromAxisAngle(Y_AXIS, -S.decl * D2R));
   return out;
 }
 
@@ -1057,7 +1072,16 @@ async function startSensor() {
 }
 
 // وضع ARCore عبر WebXR
-const xr = { session: null, hit: null, pos: new THREE.Vector3(), q: new THREE.Quaternion(), yaw: 0, hitY: null, hitP: null, samples: [], phiC: 0, phiN: 0, anchor: null, t0: 0 };
+const xr = { session: null, hit: null, pos: new THREE.Vector3(), q: new THREE.Quaternion(), yaw: 0, hitY: null, hitP: null, samples: [], phiC: 0, phiN: 0, anchor: null, t0: 0,
+  sess: 0, // رقم الجلسة: نقاط القياس من جلسات مختلفة لا تُخلط
+  anc: null, ancRel: null, ancDirty: false, ancWant: false, ancBusy: false }; // مرساة ARCore تُبقي التصميم المثبّت ملتصقاً بالأرض
+const mA = new THREE.Matrix4(), mW = new THREE.Matrix4(), vS = new THREE.Vector3(), qW = new THREE.Quaternion(), tmpV3 = new THREE.Vector3();
+function xrDropAnchor() {
+  try { if (xr.anc) xr.anc.delete(); } catch { /* حُذفت */ }
+  xr.anc = null; xr.ancRel = null; xr.ancDirty = false; xr.ancWant = false;
+}
+// بعد التثبيت أو أي تعديل يدوي أو محاذاة: يُعاد ربط التصميم بمرساة ARCore
+function xrRebind() { if (xr.anc) xr.ancDirty = true; else xr.ancWant = true; }
 // مرحلة الاستقرار: يُحدَّد موضع التصميم من GPS والبوصلة ثوانيَ معدودة ثم يُثبَّت، ويتولى ARCore تتبّع الحركة وحده.
 // (كان التصميم يلاحق GPS باستمرار فيتحرك مع المستخدم وتنكمش القياسات.)
 function xrSettle() { xr.samples.length = 0; xr.phiN = 0; xr.t0 = performance.now(); S.align.length = 0; }
@@ -1067,17 +1091,19 @@ async function startXR() {
   if (!navigator.xr) return toast('هذا المتصفح لا يدعم وضع ARCore. استخدم Chrome على أندرويد.');
   try {
     stopCamera();
-    const session = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test', 'local-floor'], optionalFeatures: ['dom-overlay'], domOverlay: { root: $('ui') } });
+    const session = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test', 'local-floor'], optionalFeatures: ['dom-overlay', 'anchors'], domOverlay: { root: $('ui') } });
     renderer.xr.enabled = true;
     renderer.xr.setReferenceSpaceType('local-floor');
     await renderer.xr.setSession(session);
     xr.session = session;
     xr.hit = await session.requestHitTestSource({ space: await session.requestReferenceSpace('viewer') });
-    xr.hitY = null; xr.anchor = null;
+    xr.hitY = null; xr.anchor = null; xr.sess++;
+    xrDropAnchor();
     xrSettle();
     S.geo = { phi: 0, tx: 0, ty: 0, tz: 0, ready: false };
     session.addEventListener('end', () => {
       xr.session = null; xr.hit = null;
+      xrDropAnchor();
       renderer.xr.enabled = false;
       world.position.set(0, 0, 0); world.rotation.y = 0;
       setMode('sim');
@@ -1315,7 +1341,7 @@ function updateSim(dt) {
 
 function updateSensor(dt) {
   const g = S.gpsEN;
-  if (g && S.follow && g.acc <= 30) {
+  if (g && S.follow && g.acc <= 30 && !S.tool) { // لا نحرّك الكاميرا أثناء القياس
     const d = Math.hypot(g.e - S.user.e, g.n - S.user.n);
     const k = d > 40 ? 1 : 1 - Math.exp(-dt / (g.acc < 6 ? 0.6 : g.acc < 15 ? 1.5 : 4));
     S.user.e += (g.e - S.user.e) * k;
@@ -1357,7 +1383,7 @@ function updateXR(frame) {
     }
   }
   if (!xr.anchor) { xr.anchor = { a: [S.user.e, -S.user.n], b: [xr.pos.x, xr.pos.z] }; S.geo.ty = 0; }
-  if (S.follow) {
+  if (S.follow && !S.tool) { // أثناء القياس لا يتحرك التصميم
     if (ori.has && level) { // اتجاه الشمال من البوصلة
       deviceQuat(qDev);
       tmpV.set(0, 0, -1).applyQuaternion(qDev);
@@ -1396,6 +1422,37 @@ function updateXR(frame) {
       setFollow(false);
       renderAdjust();
       toast('ثُبّت التصميم على الأرض. لمطابقته بدقة: الضبط ← محاذاة على نقطة معلومة', 6000);
+    }
+  }
+  // التصميم المثبّت يُربط بمرساة ARCore فيتبع تصحيحات خريطة ARCore بدل أن ينجرف عن الأرض
+  if (!S.follow) {
+    if (xr.ancWant && !xr.ancBusy && frame.createAnchor) {
+      xr.ancBusy = true; xr.ancWant = false;
+      const gy = xr.hitY != null ? xr.hitY : S.geo.ty;
+      try {
+        frame.createAnchor(new XRRigidTransform({ x: xr.pos.x, y: gy, z: xr.pos.z }), ref).then(a => {
+          xr.ancBusy = false;
+          if (S.follow || !xr.session) { a.delete(); return; }
+          if (xr.anc) try { xr.anc.delete(); } catch { /* */ }
+          xr.anc = a; xr.ancDirty = true;
+        }, () => { xr.ancBusy = false; });
+      } catch { xr.ancBusy = false; }
+    }
+    if (xr.anc && frame.trackedAnchors && frame.trackedAnchors.has(xr.anc)) {
+      const ap = frame.getPose(xr.anc.anchorSpace, ref);
+      if (ap) {
+        mA.fromArray(ap.transform.matrix);
+        if (xr.ancDirty || !xr.ancRel) {
+          mW.compose(tmpV3.set(S.geo.tx, S.geo.ty, S.geo.tz), qW.setFromAxisAngle(Y_AXIS, S.geo.phi), vS.set(1, 1, 1));
+          xr.ancRel = mA.clone().invert().multiply(mW);
+          xr.ancDirty = false;
+        } else {
+          mW.multiplyMatrices(mA, xr.ancRel).decompose(tmpV3, qW, vS);
+          tmpV2.set(1, 0, 0).applyQuaternion(qW);
+          S.geo.phi = Math.atan2(-tmpV2.z, tmpV2.x);
+          S.geo.tx = tmpV3.x; S.geo.ty = tmpV3.y; S.geo.tz = tmpV3.z;
+        }
+      }
     }
   }
   world.position.set(S.geo.tx, S.geo.ty, S.geo.tz);
@@ -1474,6 +1531,7 @@ async function init() {
     if (p.models === false) { S.models = false; $('mdl-on').checked = false; }
     if (p.under === false) { S.under = false; $('mdl-under').checked = false; }
     if (p.eyeH) { S.eyeH = p.eyeH; $('eye').value = p.eyeH; }
+    if (typeof p.decl === 'number') { S.decl = p.decl; $('decl').value = p.decl; }
     if (p.fovLong) { S.fovLong = p.fovLong; $('fov').value = p.fovLong; }
     if (p.crs) $('crs').value = p.crs;
     if (p.custom) $('crs-custom').value = p.custom;

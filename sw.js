@@ -1,5 +1,5 @@
 // عامل خدمة بسيط: يحفظ ملفات التطبيق ليعمل في الموقع عند ضعف الشبكة.
-const CACHE = 'mirqab-v4';
+const CACHE = 'mirqab-v5';
 const FILES = ['./', 'index.html', 'app.js', 'geo.js', 'parsers.js', 'models.js', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png',
   'vendor/three.module.min.js', 'vendor/proj4.js', 'vendor/shp.js', 'vendor/fflate.js'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
