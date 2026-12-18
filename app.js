@@ -1275,19 +1275,72 @@ function xrRebind() { if (xr.anc) xr.ancDirty = true; else xr.ancWant = true; }
 function xrSettle() { xr.samples.length = 0; xr.phiN = 0; xr.t0 = performance.now(); S.align.length = 0; S.alignFit = null; }
 function xrFwd(out) { out.set(0, 0, -1).applyQuaternion(xr.q); out.y = 0; return out.normalize(); }
 
-function requestXR() {
-  return navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test', 'local-floor'], optionalFeatures: ['dom-overlay', 'anchors'], domOverlay: { root: $('ui') } });
+// كل الميزات اختيارية: بعض الأجهزة (مثل أجهزة التابلت) ترفض ميزة مطلوبة فيُرفض الطلب كله.
+// بعد بدء الجلسة نفحص ما منحه الجهاز فعلاً ونكمل بما هو متاح.
+const XR_FEATS = ['local-floor', 'hit-test', 'dom-overlay', 'anchors'];
+async function requestXR() {
+  let last = null;
+  for (const o of [{ optionalFeatures: XR_FEATS }, { optionalFeatures: ['dom-overlay'] }]) {
+    try { return await navigator.xr.requestSession('immersive-ar', { ...o, domOverlay: { root: $('ui') } }); }
+    catch (e) { last = e; if (e && e.name === 'SecurityError') break; }
+  }
+  throw last;
+}
+// بطاقة إرشاد عامة لوضع ARCore (ميزات ناقصة أو جهاز غير مدعوم)
+function xrNote(title, lines, cam) {
+  let el = $('xr-note');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'xr-note'; el.className = 'card';
+    el.style.cssText = 'bottom:calc(96px + env(safe-area-inset-bottom));z-index:61';
+    el.style.pointerEvents = 'auto';
+  }
+  el.innerHTML = `<b>${esc(title)}</b>${lines.map(l => `<p class="hint" style="margin:0">${esc(l)}</p>`).join('')}<div class="row">${cam ? '<button class="btn pri grow" id="xr-note-cam">وضع الكاميرا</button>' : ''}<button class="btn${cam ? '' : ' pri grow'}" id="xr-note-ok">حسناً</button></div>`;
+  $('ui').appendChild(el);
+  el.hidden = false;
+  $('xr-note-ok').onclick = () => { el.hidden = true; };
+  if (cam) $('xr-note-cam').onclick = () => { el.hidden = true; goMode('sensor'); };
+}
+async function xrFailText(e) {
+  if (e && e.xrNoUI) return e.message;
+  let sup = null;
+  try { sup = await navigator.xr.isSessionSupported('immersive-ar'); } catch { /* غير معروف */ }
+  if (sup === false) return 'هذا الجهاز لا يدعم ARCore (الواقع المعزز في Chrome)، فلا يعمل عليه وضع ARCore.';
+  return 'لم يقبل الجهاز تشغيل ARCore' + (e && e.message ? ` (${e.message})` : '') + '. تأكد أن «خدمات Google Play للواقع المعزز» مثبّتة ومحدّثة من متجر Play، ثم أعد المحاولة.';
+}
+// ما الذي ينقص الجهاز وأثره على الدقة
+function xrFeatNote() {
+  const f = xr.feat, L = [];
+  if (!f) return;
+  if (!f.floor) L.push(`لا يوفّر الجهاز مستوى الأرض من ARCore، فيُقدَّر الأرض ${S.eyeH.toFixed(2)} م تحت الهاتف عند البدء. أمسك الهاتف بارتفاع صدرك عند التشغيل، ويمكن تعديل الارتفاع من «الضبط».`);
+  if (!f.hit) L.push('لا يتعرّف الجهاز على سطح الأرض، فيقع المؤشر على أرض مستوية مقدّرة. القياس على أرض مائلة أو غير مستوية أقل دقة، والأطوال الأفقية القريبة أدق من البعيدة.');
+  if (!f.anchors) L.push('لا تتوفر مراسي ARCore، فقد ينجرف التصميم قليلاً بعد التثبيت مع المشي الطويل. أعد المطابقة على نقطة قريبة من مكان العمل.');
+  if (L.length) xrNote('يعمل ARCore هنا بميزات أقل', L, false);
 }
 async function startXR(opt = {}) {
   if (!navigator.xr) { const m = 'هذا المتصفح لا يدعم وضع ARCore. استخدم Chrome على أندرويد.'; if (opt.quiet) return new Error(m); toast(m); return false; }
   try {
     stopCamera();
     const session = await (opt.req || requestXR());
+    // ما منحه الجهاز فعلاً من الميزات (null = المتصفح لا يخبر)
+    const ef = session.enabledFeatures && typeof session.enabledFeatures.includes === 'function' ? [...session.enabledFeatures] : null;
+    const has = f => !ef || ef.includes(f);
+    let floor = has('local-floor');
+    if (floor) { try { await session.requestReferenceSpace('local-floor'); } catch { floor = false; } }
     renderer.xr.enabled = true;
-    renderer.xr.setReferenceSpaceType('local-floor');
+    renderer.xr.setReferenceSpaceType(floor ? 'local-floor' : 'local');
     await renderer.xr.setSession(session);
     xr.session = session;
-    xr.hit = await session.requestHitTestSource({ space: await session.requestReferenceSpace('viewer') });
+    xr.hit = null;
+    if (has('hit-test') && session.requestHitTestSource) {
+      try { xr.hit = await session.requestHitTestSource({ space: await session.requestReferenceSpace('viewer') }); } catch { xr.hit = null; }
+    }
+    xr.feat = { floor, hit: !!xr.hit, anchors: has('anchors') && typeof XRFrame !== 'undefined' && 'createAnchor' in XRFrame.prototype, overlay: ef ? ef.includes('dom-overlay') : !!session.domOverlayState };
+    if (!xr.feat.overlay) { // دون عرض الأزرار فوق الكاميرا لا يمكن المطابقة ولا القياس
+      try { await session.end(); } catch { /* انتهت */ }
+      xr.session = null; xr.hit = null; renderer.xr.enabled = false;
+      throw Object.assign(new Error('هذا الجهاز يشغّل ARCore لكنه لا يسمح بعرض أزرار التطبيق فوق الكاميرا، فلا يمكن فيه المطابقة ولا القياس.'), { xrNoUI: true });
+    }
     xr.hitY = null; xr.anchor = null; xr.sess++; xr.userEnded = false; xr.lastFrame = performance.now(); xr.stuck = false; guide.reset(); showResume(false);
     xrDropAnchor();
     xrSettle();
@@ -1306,11 +1359,12 @@ async function startXR(opt = {}) {
     setFollow(true);
     setMode('xr');
     keepAwake();
+    xrFeatNote();
     toast('قف ثابتاً ووجّه الهاتف نحو الأرض بضع ثوانٍ حتى يُثبَّت التصميم', 6000);
     return true;
   } catch (e) {
     if (opt.quiet) return e || new Error('غير مدعوم');
-    toast('تعذّر تشغيل وضع ARCore: ' + (e && e.message ? e.message : 'غير مدعوم'), 6000);
+    xrNote('تعذّر تشغيل وضع ARCore', [await xrFailText(e), 'يمكنك استخدام «وضع الكاميرا»: يعرض التصميم في مكانه من GPS والبوصلة، لكن دقته أقل من ARCore (بحدود دقة GPS).'], true);
     return false;
   }
 }
@@ -1580,6 +1634,8 @@ function updateXR(frame) {
       }
     }
   }
+  // دون Hit test: الأرض مستوية مقدّرة (مستوى local-floor، أو ارتفاع العين تحت الهاتف عند البدء)
+  if (!xr.hit && xr.hitY == null && xr.tracked) xr.hitY = xr.feat && xr.feat.floor ? 0 : xr.pos.y - S.eyeH;
   // قبل تحديد موقعك بـ GPS لا يُرسم التصميم ولا يُثبَّت: كان يُفترض أنك واقف في وسط التصميم فيظهر حولك أينما كنت
   if (S.follow && (!S.gpsOrigin || !S.gpsEN)) {
     world.visible = false;
@@ -1673,7 +1729,13 @@ function updateXR(frame) {
 function updateReticle() {
   let hit = null;
   if (S.tool) {
-    if (S.mode === 'xr') { if (xr.hitP) hit = tmpV.set(xr.hitP.x, xr.hitP.y, xr.hitP.z); }
+    if (S.mode === 'xr') {
+      if (xr.hitP) hit = tmpV.set(xr.hitP.x, xr.hitP.y, xr.hitP.z);
+      else if (!xr.hit && xr.hitY != null) { // دون Hit test: تقاطع اتجاه النظر مع الأرض المقدّرة
+        fwdV.set(0, 0, -1).applyQuaternion(xr.q);
+        if (fwdV.y < -0.03) { const t = (xr.pos.y - xr.hitY) / -fwdV.y; if (t > 0 && t < 90) hit = tmpV.copy(xr.pos).addScaledVector(fwdV, t); }
+      }
+    }
     else {
       camera.getWorldDirection(fwdV);
       if (fwdV.y < -0.03) {
