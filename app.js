@@ -55,6 +55,7 @@ const S = {
   gps: null, gpsEN: null, gpsOrigin: false,
   geo: { phi: 0, tx: 0, ty: 0, tz: 0, ready: false },
   tool: null,
+  stn: { step: 0, st: null, bs: null }, // إعداد المحطة: 1 = نقطة الوقوف، 2 = نقطة التوجيه
   align: [], // أزواج المحاذاة: {name, a:[x,z] تصميم, b:[x,z] واقع}
   alPick: null,
   cur: [], // نقاط القياس الجاري: [x,y,z] في إحداثيات التصميم المحلية
@@ -582,11 +583,78 @@ function designPoints() {
   for (const p of out) p.prev = prev.some(q => q.c && Math.abs(q.c[0] - p.c[0]) < 1e-8 && Math.abs(q.c[1] - p.c[1]) < 1e-8);
   return out.sort((a, b) => (b.ctl - a.ctl) || (b.prev - a.prev));
 }
+// ---------- إعداد المحطة: نقطة وقوف ونقطة توجيه معلومتان ----------
+function alignTitle() { return S.stn.step === 1 ? 'المحطة ١/٢: نقطة الوقوف' : S.stn.step === 2 ? 'المحطة ٢/٢: نقطة التوجيه' : 'محاذاة: ' + (S.alPick ? S.alPick.name : ''); }
+function alignHint() {
+  const n = S.alPick ? S.alPick.name : '';
+  return S.stn.step === 1 ? `ضع المؤشر على علامة «${n}» عند قدميك ثم اضغط +`
+    : S.stn.step === 2 ? `وجّه المؤشر إلى علامة «${n}» ثم اضغط +. كلما ثبّتّ الهاتف كانت النتيجة أدق`
+    : `ضع المؤشر على «${n}» في الواقع ثم اضغط +`;
+}
+function stnLocalDist(a, b) { const p = S.enu.fwd(a.c[0], a.c[1]), q = S.enu.fwd(b.c[0], b.c[1]); return Math.hypot(p[0] - q[0], p[1] - q[1]); }
+function renderStation() {
+  const P = designPoints().filter(p => !/ · (ركن|رأس|البداية|النهاية)/.test(p.name) || p.ctl);
+  S.stnCands = P;
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem('mirqab.station') || '{}'); } catch { /* لا تخزين */ }
+  const idx = name => P.findIndex(p => p.name === name);
+  let si = idx(S.stn.st ? S.stn.st.name : saved.st), bi = idx(S.stn.bs ? S.stn.bs.name : saved.bs);
+  if (si < 0) { // الافتراضي: أقرب نقطة تحكم إليك (أو أول نقطة تحكم)
+    let best = -1, bd = Infinity;
+    P.forEach((p, i) => { if (!p.ctl && P.some(q => q.ctl)) return; const [e, n] = S.enu.fwd(p.c[0], p.c[1]); const d = Math.hypot(e - S.user.e, n - S.user.n); if (d < bd) { bd = d; best = i; } });
+    si = Math.max(0, best);
+  }
+  if (bi < 0 || bi === si) { // الافتراضي: أبعد نقطة (من النوع نفسه) في حدود 40 م، وإلا الأقرب بعد ذلك
+    let best = -1, bd = -1, alt = -1, ad = Infinity;
+    P.forEach((p, i) => {
+      if (i === si || (P[si] && P[si].ctl && !p.ctl)) return;
+      const d = P[si] ? stnLocalDist(P[si], p) : 0;
+      if (d >= 5 && d <= 40 && d > bd) { bd = d; best = i; }
+      if (d > 40 && d < ad) { ad = d; alt = i; }
+    });
+    bi = best >= 0 ? best : alt >= 0 ? alt : (si === 0 ? 1 : 0);
+  }
+  const opts = P.map((p, i) => `<option value="${i}">${p.ctl ? '◆ ' : ''}${esc(p.name)}</option>`).join('');
+  $('stn-pt').innerHTML = $('stn-bs').innerHTML = opts || '<option value="">لا توجد نقاط مسمّاة في الطبقات الظاهرة</option>';
+  if (P.length) { $('stn-pt').value = String(si); $('stn-bs').value = String(Math.min(bi, P.length - 1)); }
+  stationInfo();
+}
+function stationInfo() {
+  const P = S.stnCands || [], a = P[+$('stn-pt').value], b = P[+$('stn-bs').value];
+  let t = '', ok = !!(a && b);
+  if (a && b && a === b) { t = 'اختر نقطتين مختلفتين.'; ok = false; }
+  else if (a && b) {
+    const d = stnLocalDist(a, b);
+    t = `المسافة بين النقطتين ${d.toFixed(2)} م.`;
+    if (d < 5) t += ' قريبتان جداً: اختر نقطة توجيه أبعد (10 إلى 40 م) ليكون الاتجاه دقيقاً.';
+    else if (d > 60) t += ' بعيدتان: قد يصعب وضع المؤشر بدقة على نقطة التوجيه. الأفضل 10 إلى 40 م.';
+    else t += ' مسافة مناسبة.';
+  }
+  const C = S.stnCheck;
+  if (C && !S.stn.step) t += `\nآخر إعداد: الفرق بين المسافة في التصميم والواقع ${cm(C.df)}${C.ok ? ' (مقبول)' : ' (كبير، أعد الإعداد)'}.`;
+  $('stn-info').textContent = t;
+  $('stn-go').disabled = !ok;
+}
+$('stn-pt').onchange = $('stn-bs').onchange = () => { S.stn.st = null; S.stn.bs = null; stationInfo(); };
+$('stn-go').onclick = () => {
+  const P = S.stnCands || [], a = P[+$('stn-pt').value], b = P[+$('stn-bs').value];
+  if (!a || !b || a === b) return;
+  if (S.mode !== 'xr') return toast('إعداد المحطة يحتاج وضع ARCore الدقيق: القائمة ☰ ← ARCore الدقيق');
+  try { localStorage.setItem('mirqab.station', JSON.stringify({ st: a.name, bs: b.name })); } catch { /* لا تخزين */ }
+  S.stn = { step: 1, st: a, bs: b };
+  S.align.length = 0; S.alignFit = null; S.stnCheck = null;
+  S.alPick = a;
+  startTool('align');
+  S.stn.step = 1; // startTool لا يغيّرها، لكن stopTool السابق قد يصفّرها
+  $('m-title').textContent = alignTitle(); $('m-hint').textContent = alignHint();
+};
+
 function alignCandidates() {
   return designPoints().map(p => { const [e, n] = S.enu.fwd(p.c[0], p.c[1]); return { ...p, d: Math.hypot(e - S.user.e, n - S.user.n) }; }).sort((a, b) => (b.ctl - a.ctl) || (a.d - b.d)).slice(0, 120);
 }
 
 function renderAlign() {
+  if (!S.stn.step) renderStation();
   const sel = $('al-pick'), prev = sel.value;
   const C = alignCandidates();
   S.alCands = C;
@@ -683,6 +751,25 @@ function captureAlign(r) {
   }
   setFollow(false);
   if (navigator.vibrate) try { navigator.vibrate([20, 40, 20]); } catch { /* غير مدعوم */ }
+  if (S.stn.step === 1) { // ثُبّتت نقطة الوقوف: انتقل إلى نقطة التوجيه دون إغلاق الأداة
+    S.stn.step = 2; S.alPick = S.stn.bs;
+    showAlignMark(true);
+    $('m-title').textContent = alignTitle(); $('m-hint').textContent = alignHint();
+    toast(`ثُبّتت نقطة الوقوف «${name}». الآن وجّه المؤشر إلى نقطة التوجيه «${S.stn.bs.name}»`, 6000);
+    renderAlign();
+    return;
+  }
+  if (S.stn.step === 2) { // اكتمل إعداد المحطة: تحقّق من المسافة بين العلامتين
+    S.stn.step = 0;
+    const A = S.align, a0 = A[A.length - 2], a1 = A[A.length - 1];
+    const dd = Math.hypot(a1.a[0] - a0.a[0], a1.a[1] - a0.a[1]), dr = Math.hypot(a1.b[0] - a0.b[0], a1.b[1] - a0.b[1]), df = Math.abs(dd - dr);
+    S.stnCheck = { dd, dr, df, ok: df <= Math.max(0.10, dd * 0.01), at: Date.now() };
+    toast(S.stnCheck.ok ? `المحطة جاهزة. المسافة بين العلامتين ${dd.toFixed(2)} م في التصميم و${dr.toFixed(2)} م في الواقع (الفرق ${cm(df)}).`
+      : `انتبه: الفرق بين المسافتين ${cm(df)} (${dd.toFixed(2)} م في التصميم و${dr.toFixed(2)} م في الواقع). تأكد أن المؤشر كان على العلامتين، وأن إحداثياتهما صحيحة، ثم أعد الإعداد.`, 9000);
+    stopTool();
+    renderAlign();
+    return;
+  }
   const F = S.alignFit;
   toast(F && F.n >= 3 ? `حُوذي التصميم على ${F.n} نقاط · الخطأ المتبقي ${cm(F.rms)} (الأكبر ${cm(F.max)})` : S.align.length >= 2 && S.mode === 'xr' ? `حُوذي التصميم على ${S.align.length} نقاط. أضف نقطة ثالثة للتحقق من الدقة` : `حُوذي التصميم على «${name}»`, 5500);
   stopTool();
@@ -803,7 +890,7 @@ function updateMeasureLive() {
   const r = S.reticle, n = S.cur.length;
   $('crosshair').classList.toggle('bad', !r);
   $('m-hint').hidden = !!r && n > 0;
-  $('m-hint').textContent = S.tool === 'align' ? (r ? `ضع المؤشر على «${S.alPick ? S.alPick.name : ''}» في الواقع ثم اضغط +` : 'وجّه المؤشر نحو الأرض') : r ? 'اضغط + لتثبيت أول نقطة' : 'وجّه المؤشر نحو الأرض';
+  $('m-hint').textContent = S.tool === 'align' ? (r ? alignHint() : `وجّه المؤشر نحو الأرض عند علامة «${S.alPick ? S.alPick.name : ''}»`) : r ? 'اضغط + لتثبيت أول نقطة' : 'وجّه المؤشر نحو الأرض';
   $('m-coord').textContent = r ? `${r.lat.toFixed(6)}  ${r.lon.toFixed(6)}` : '—';
   const st = measureStats();
   $('ro-len').textContent = fmtLen(st.len);
@@ -844,16 +931,17 @@ function startTool(tool) {
   $('ro-area-box').hidden = tool !== 'area';
   $('readout').hidden = tool === 'align';
   $('m-done').hidden = $('m-undo').hidden = tool === 'align';
-  $('m-hint').textContent = tool === 'align' ? `ضع المؤشر على «${S.alPick ? S.alPick.name : ''}» في الواقع ثم اضغط +` : 'وجّه المؤشر نحو الأرض ثم اضغط +';
+  $('m-hint').textContent = tool === 'align' ? alignHint() : 'وجّه المؤشر نحو الأرض ثم اضغط +';
   showAlignMark(tool === 'align');
   $('ro-len-t').textContent = tool === 'area' ? 'المحيط' : 'المسافة';
-  $('m-title').textContent = tool === 'align' ? 'محاذاة: ' + (S.alPick ? S.alPick.name : '') : tool === 'area' ? 'مساحة' : 'مسافة';
+  $('m-title').textContent = tool === 'align' ? alignTitle() : tool === 'area' ? 'مساحة' : 'مسافة';
   $('m-ic').innerHTML = svg(tool === 'align' ? 'target' : tool === 'area' ? 'area' : 'ruler');
   rebuildMeasures();
 }
 
 function stopTool() {
   const wasAlign = S.tool === 'align';
+  S.stn.step = 0;
   S.tool = null;
   showAlignMark(false);
   $('readout').hidden = false;
@@ -1644,7 +1732,7 @@ function updateXR(frame) {
   }
   // وأنت بعيد عن التصميم قبل تثبيته يظهر المرشد بالمسافة والاتجاه بدل رسمه
   world.visible = !S.follow || !xr.hold;
-  if (!xr.anchor) { xr.anchor = { a: [S.gpsEN.e, -S.gpsEN.n], b: [xr.pos.x, xr.pos.z] }; S.geo.ty = 0; }
+  if (!xr.anchor && S.gpsEN) { xr.anchor = { a: [S.gpsEN.e, -S.gpsEN.n], b: [xr.pos.x, xr.pos.z] }; S.geo.ty = 0; }
   if (S.follow && !S.tool) { // أثناء القياس لا يتحرك التصميم
     if (ori.has && level) { // اتجاه الشمال من البوصلة
       deviceQuat(qDev);

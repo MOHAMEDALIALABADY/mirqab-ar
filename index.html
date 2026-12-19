@@ -234,6 +234,13 @@ input[type="range"] { accent-color: var(--accent); width: 100%; min-height: 28px
   <!-- الضبط -->
   <section class="sheet" id="sh-adjust" hidden>
     <h2>ضبط موضع التصميم <button class="x" data-close data-i="close" aria-label="إغلاق"></button></h2>
+    <h3>إعداد المحطة (الطريقة الأدق)</h3>
+    <p class="hint">مثل جهاز المساحة: نقطة وقوف ونقطة توجيه معلومتان ومعلَّمتان على الأرض. لا يعتمد على GPS ولا على البوصلة. يعمل في وضع ARCore.</p>
+    <label class="field">نقطة الوقوف <select id="stn-pt"></select></label>
+    <label class="field">نقطة التوجيه <select id="stn-bs"></select></label>
+    <p class="hint num" id="stn-info" style="direction:rtl;white-space:pre-line"></p>
+    <button class="btn pri" id="stn-go" data-i="target">ابدأ إعداد المحطة</button>
+    <h3>ضبط يدوي</h3>
     <p class="hint">حرّك التصميم أو دوّره حتى يطابق معلماً ظاهراً في الموقع (حافة رصيف، غطاء غرفة تفتيش).</p>
     <div class="row" style="justify-content:center; gap:18px;">
       <div class="pad">
@@ -260,7 +267,7 @@ input[type="range"] { accent-color: var(--accent); width: 100%; min-height: 28px
       <label class="field">ارتفاع الهاتف عن الأرض: <span id="eye-v" class="num">1.50 م</span><input type="range" id="eye" min="0.8" max="2.2" step="0.05" value="1.5"></label>
       <label class="field">زاوية عدسة الكاميرا: <span id="fov-v" class="num">68°</span><input type="range" id="fov" min="45" max="95" step="1" value="68"></label>
     </div>
-    <h3>محاذاة على نقطة معلومة (أدق طريقة)</h3>
+    <h3>محاذاة على نقطة معلومة</h3>
     <p class="hint">قف قرب معلم تعرفه في التصميم وعلى الأرض (ركن المنطقة، غطاء منهل). اختره من القائمة، ثم ضع المؤشر عليه في الواقع. نقطتان متباعدتان تصحّحان الاتجاه أيضاً.</p>
     <label class="field">النقطة في التصميم <select id="al-pick"></select></label>
     <div class="row">
